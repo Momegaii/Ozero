@@ -587,9 +587,19 @@ int64_t o0_syscall_dispatch(struct o0_syscall_frame *frame) {
             return sys_handle_close(frame->rdi);
         case O0_SYS_HANDLE_DUP:
             return sys_handle_dup(frame->rdi, (uint32_t)frame->rsi);
-        case O0_SYS_HANDLE_INFO:
-            return sys_handle_info(
+        case O0_SYS_HANDLE_INFO: {
+            o0_serial_puts("OZERO: syscall handle_info dispatch handle=");
+            o0_serial_hex(frame->rdi);
+            o0_serial_puts(" out=");
+            o0_serial_hex(frame->rsi);
+            o0_serial_puts("\\n");
+            int64_t result = sys_handle_info(
                 frame->rdi, (struct o0_uapi_handle_info *)(uintptr_t)frame->rsi);
+            o0_serial_puts("OZERO: syscall handle_info result=");
+            o0_serial_int(result);
+            o0_serial_puts("\\n");
+            return result;
+        }
         case O0_SYS_BUDGET_SPLIT:
             return sys_budget_split(frame->rdi, frame->rsi);
         case O0_SYS_BUDGET_INFO:
