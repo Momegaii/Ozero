@@ -49,6 +49,7 @@
 #include "ozero/virtio_blk.h"
 #include "ozero/mm.h"
 #include "ozero/smp.h"
+#include "ozero/smp_stress.h"
 #include "ozero/status.h"
 #include "ozero/sync.h"
 #include "ozero/thread.h"
@@ -1356,6 +1357,7 @@ static void wave3_self_test(void *arg) {
     o0_serial_puts("OZERO: VFS ring3 file syscalls OK\n");
 
     wave3_smp_stress();
+    o0_smp_concurrency_stress();
     o0_serial_puts("OZERO: wave3 self-test complete\n");
 }
 

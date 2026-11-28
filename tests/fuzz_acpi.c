@@ -59,6 +59,18 @@ static void write64_le(uint8_t *p, uint64_t v) {
     }
 }
 
+static uint32_t read32_le(const uint8_t *p);
+static uint64_t read64_le(const uint8_t *p);
+
+static uint32_t read32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static uint64_t read64_le(const uint8_t *p) {
+    return (uint64_t)read32_le(p) | ((uint64_t)read32_le(p + 4) << 32);
+}
+
 static uint8_t checksum_bytes(const uint8_t *p, size_t len) {
     uint8_t sum = 0;
     for (size_t i = 0; i < len; ++i) {
@@ -169,6 +181,54 @@ static int target(const uint8_t *data, size_t len) {
     size_t copy_len = len < O0_ACPI_ARENA_SIZE ? len : O0_ACPI_ARENA_SIZE;
     if (copy_len > 0) {
         memcpy(g_arena, data, copy_len);
+    }
+
+    /* Clamp every physical address the parser will follow to stay within
+     * the arena. Without this, a corrupted table address could point past
+     * the end of g_arena and cause an out-of-bounds read. */
+    uint8_t *rsdp = g_arena + O0_ACPI_RSDP_OFFSET;
+    uint8_t revision = rsdp[15];
+    uint64_t table_phys = 0;
+    if (revision >= 2u) {
+        table_phys = read64_le(rsdp + 24);
+        if (table_phys >= O0_ACPI_ARENA_SIZE) {
+            table_phys %= O0_ACPI_ARENA_SIZE;
+            write64_le(rsdp + 24, table_phys);
+        }
+    } else {
+        table_phys = read32_le(rsdp + 16);
+        if (table_phys >= O0_ACPI_ARENA_SIZE) {
+            table_phys %= O0_ACPI_ARENA_SIZE;
+            write32_le(rsdp + 16, table_phys);
+        }
+    }
+
+    /* Clamp XSDT entry addresses. */
+    if (table_phys < O0_ACPI_ARENA_SIZE) {
+        uint8_t *xsdt = g_arena + table_phys;
+        bool is_xsdt = memcmp(xsdt, "XSDT", 4) == 0;
+        bool is_rsdt = memcmp(xsdt, "RSDT", 4) == 0;
+        if (is_xsdt || is_rsdt) {
+            uint32_t xsdt_len = read32_le(xsdt + 4);
+            if (xsdt_len > O0_ACPI_ARENA_SIZE - table_phys) {
+                xsdt_len = O0_ACPI_ARENA_SIZE - table_phys;
+            }
+            uint32_t entry_size = is_xsdt ? 8u : 4u;
+            for (uint32_t off = 36; off + entry_size <= xsdt_len;
+                 off += entry_size) {
+                uint64_t entry = entry_size == 8u
+                                     ? read64_le(xsdt + off)
+                                     : read32_le(xsdt + off);
+                if (entry >= O0_ACPI_ARENA_SIZE) {
+                    entry %= O0_ACPI_ARENA_SIZE;
+                    if (entry_size == 8u) {
+                        write64_le(xsdt + off, entry);
+                    } else {
+                        write32_le(xsdt + off, (uint32_t)entry);
+                    }
+                }
+            }
+        }
     }
 
     /* Parse: RSDP lives at a fixed offset within the arena. Physical
