@@ -97,15 +97,22 @@ static int64_t sys_handle_dup(uint64_t handle, uint32_t rights) {
 static int64_t sys_handle_info(uint64_t handle, struct o0_uapi_handle_info *user_out) {
     o0_process_t *proc = o0_process_current();
     if (proc == NULL) {
+        o0_serial_puts("OZERO: handle_info FAIL no-process\\n");
         return O0_UE_INVAL;
     }
     o0_status st = o0_syscall_arg_check(user_out, sizeof(*user_out), true);
     if (st != O0_OK) {
+        o0_serial_puts("OZERO: handle_info FAIL user-range ");
+        o0_serial_puts(o0_status_name(st));
+        o0_serial_puts("\\n");
         return o0_uapi_error_from_status(st);
     }
     struct o0_handle_info info;
     st = o0_handle_info(proc->handles, handle, &info);
     if (st != O0_OK) {
+        o0_serial_puts("OZERO: handle_info FAIL lookup ");
+        o0_serial_puts(o0_status_name(st));
+        o0_serial_puts("\\n");
         return o0_uapi_error_from_status(st);
     }
     struct o0_uapi_handle_info out = {
@@ -116,6 +123,11 @@ static int64_t sys_handle_info(uint64_t handle, struct o0_uapi_handle_info *user
         .reserved = 0,
     };
     st = o0_copy_to_user(user_out, &out, sizeof(out));
+    if (st != O0_OK) {
+        o0_serial_puts("OZERO: handle_info FAIL copy-out ");
+        o0_serial_puts(o0_status_name(st));
+        o0_serial_puts("\\n");
+    }
     return ret_status(st);
 }
 
