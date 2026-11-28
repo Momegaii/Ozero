@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ozero/cpu.h"
 #include "ozero/cpu_local.h"
 #include "ozero/mm.h"
 #include "ozero/smp.h"
@@ -71,6 +72,7 @@ static volatile uint64_t stress_worker_iters[O0_MAX_STRESS_CPUS];
 /* ---------- Worker body ---------- */
 
 static void smp_stress_worker(void *arg) {
+    (void)arg;
     uint32_t cpu = o0_cpu_index();
     if (cpu >= O0_MAX_CPUS) {
         cpu = 0u;
@@ -198,7 +200,8 @@ o0_status o0_smp_concurrency_stress(void) {
     o0_process_t *proc = NULL;
     if (o0_process_create("smp-stress", o0_as_kernel(), o0_budget_root(),
                           &proc) != O0_OK) {
-        panic("smp concurrency stress process creation failed");
+        o0_serial_puts("OZERO: smp stress FAILED process creation\n");
+        return O0_ENOMEM;
     }
 
     uint32_t worker_count = online - 1u;
@@ -218,10 +221,12 @@ o0_status o0_smp_concurrency_stress(void) {
         };
         o0_thread_t *thread = NULL;
         if (o0_thread_create(proc, &attr, &thread) != O0_OK) {
-            panic("smp concurrency stress thread creation failed");
+            o0_serial_puts("OZERO: smp stress FAILED thread creation\n");
+            return O0_ENOMEM;
         }
         if (o0_thread_migrate(thread, target_cpu) != O0_OK) {
-            panic("smp concurrency stress initial migration failed");
+            o0_serial_puts("OZERO: smp stress FAILED migration\n");
+            return O0_EINVAL;
         }
         stress_workers[i] = thread;
     }
@@ -249,7 +254,8 @@ o0_status o0_smp_concurrency_stress(void) {
     for (uint32_t i = 0; i < worker_count; ++i) {
         if (stress_workers[i] != NULL) {
             if (o0_thread_join(stress_workers[i], NULL) != O0_OK) {
-                panic("smp concurrency stress join failed");
+                o0_serial_puts("OZERO: smp stress FAILED join\n");
+                return O0_EIO;
             }
         }
     }
@@ -262,27 +268,27 @@ o0_status o0_smp_concurrency_stress(void) {
 
     if (stress_atomic_counter == 0u) {
         o0_serial_puts("OZERO: smp stress FAILED atomic counter did not advance\n");
-        panic("smp concurrency stress: atomic counter did not advance");
+        return O0_EIO;
     }
     if (stress_spinlock_counter == 0u) {
         o0_serial_puts("OZERO: smp stress FAILED spinlock counter did not advance\n");
-        panic("smp concurrency stress: spinlock counter did not advance");
+        return O0_EIO;
     }
     if (pc_mismatches != 0u) {
         o0_serial_puts("OZERO: smp stress FAILED producer-consumer mismatch=");
         o0_serial_dec(pc_mismatches);
         o0_serial_puts("\n");
-        panic("smp concurrency stress: producer-consumer ordering violation");
+        return O0_EIO;
     }
     if (__atomic_load_n(&pmm_allocated, __ATOMIC_ACQUIRE) != 0u) {
         o0_serial_puts("OZERO: smp stress FAILED pmm leaked pages allocated=");
         o0_serial_dec(pmm_allocated);
         o0_serial_puts("\n");
-        panic("smp concurrency stress: PMM page leak");
+        return O0_EIO;
     }
     if (stress_wakeups == 0u) {
         o0_serial_puts("OZERO: smp stress FAILED no scheduler wakeups observed\n");
-        panic("smp concurrency stress: no scheduler wakeups");
+        return O0_EIO;
     }
 
     /* Report results. */

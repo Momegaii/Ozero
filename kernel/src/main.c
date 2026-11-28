@@ -1357,7 +1357,9 @@ static void wave3_self_test(void *arg) {
     o0_serial_puts("OZERO: VFS ring3 file syscalls OK\n");
 
     wave3_smp_stress();
-    o0_smp_concurrency_stress();
+    if (o0_smp_concurrency_stress() != O0_OK) {
+        panic("smp concurrency stress failed");
+    }
     o0_serial_puts("OZERO: wave3 self-test complete\n");
 }
 

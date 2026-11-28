@@ -28,7 +28,7 @@ LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.lds
 KERNEL_OBJS := $(BUILD)/main.o $(BUILD)/serial.o $(BUILD)/string.o $(BUILD)/status.o $(BUILD)/acpi.o \
                $(BUILD)/pmm.o $(BUILD)/boot_info.o $(BUILD)/slab.o \
                $(BUILD)/sched.o $(BUILD)/thread.o $(BUILD)/sync.o \
-               $(BUILD)/irq.o $(BUILD)/ioapic.o $(BUILD)/paging.o $(BUILD)/cpu.o $(BUILD)/pic.o $(BUILD)/smp.o $(BUILD)/ap_entry.o $(BUILD)/apic_timer.o $(BUILD)/kaslr.o \
+               $(BUILD)/irq.o $(BUILD)/ioapic.o $(BUILD)/paging.o $(BUILD)/cpu.o $(BUILD)/pic.o $(BUILD)/smp.o $(BUILD)/smp_stress.o $(BUILD)/ap_entry.o $(BUILD)/apic_timer.o $(BUILD)/kaslr.o \
                $(BUILD)/interrupts_c.o $(BUILD)/interrupts.o $(BUILD)/irq_stubs.o \
                $(BUILD)/context.o $(BUILD)/block.o $(BUILD)/ramdisk.o \
                $(BUILD)/o0fs.o $(BUILD)/vfs.o $(BUILD)/tmpfs.o $(BUILD)/o0fs_vfs.o $(BUILD)/pci.o $(BUILD)/dma.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_blk_modern.o $(BUILD)/ahci.o $(BUILD)/nvme.o $(BUILD)/partition.o $(BUILD)/gpu.o $(BUILD)/gpu_hsw.o \
