@@ -83,6 +83,14 @@ Acceptance requires zero lost/duplicated work, zero queue invariant violations, 
 - Claiming real-hardware weak-memory correctness from QEMU alone.
 - Expanding user-thread migration beyond CPUs with fully initialized per-CPU entry state.
 
+## P3.0 implementation notes
+
+The first implementation slice replaces the prior shared `pc_ready[]` protocol, which allowed multiple workers to reserve the same logical stream positions without a correct ownership protocol, with `kernel/src/mpmc_queue.h`. Each slot carries a monotonically advancing sequence value. Producers claim enqueue positions with CAS and publish payloads with release stores; consumers claim dequeue positions with CAS and release slots for reuse. The queue is bounded (64 entries); callers must handle full/empty results.
+
+`tests/mpmc_queue_test.c` exercises the same queue implementation from four producer and four consumer pthreads, sending 200,000 unique values and asserting that every value is observed exactly once. `make test-p3-host` isolates this test and the scheduler host test from unrelated P0 host-suite failures. The CI host-sanitizer job runs this isolated target before the full legacy suite.
+
+The scheduler host test now has a controllable CPU identity and online-CPU count. It verifies per-CPU ready counts, ready-thread migration, CPU-local queue isolation, and the BSP's periodic one-thread balancing behavior. It remains a deterministic sequential scheduler model, not a true concurrent scheduler stress test; the QEMU SMP workload remains the acceptance test for live CPU interaction.
+
 ## Merge gates
 
 - P0 CI build/test failures are repaired first or independently tracked; P3 work remains on its own branch.
@@ -95,7 +103,7 @@ Acceptance requires zero lost/duplicated work, zero queue invariant violations, 
 
 - [x] Source audit recorded.
 - [x] P3 invariants and acceptance criteria defined.
-- [ ] P3.0 test harness corrected.
+- [x] P3.0 MPMC queue protocol replaced with a bounded per-slot sequence-number queue; host stress test uses 4 producers, 4 consumers, 200,000 uniquely identified items and checks exactly-once delivery.\n- [x] P3.0 scheduler host harness now selects CPU identity through a mutable per-test CPU context, checks cross-CPU ready-queue migration, and tests periodic balancing.\n- [ ] P3.0 run the isolated P3 host tests under ASan/UBSan and record passing CI evidence.
 - [ ] P3.1 placement synchronization hardened.
 - [ ] P3.2 fairness/load balancing validated.
 - [ ] P3.3 QEMU SMP acceptance complete.
