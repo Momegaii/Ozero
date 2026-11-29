@@ -69,6 +69,7 @@ struct o0_thread {
 
     uint32_t id;
     uint32_t cpu;                     /* run-queue affinity/current CPU */
+    bool on_runqueue;                 /* protected by the owning runqueue lock */
     uint32_t state;
     uint32_t block_reason;
     uint32_t timeslice;
