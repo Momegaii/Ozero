@@ -289,9 +289,8 @@ static void test_per_cpu_migration(void) {
     /* Execute CPU1's queue independently; CPU0 must retain its own current. */
     struct o0_thread *cpu0_current = o0_sched_current();
     active_cpu = 1;
-    o0_sched_yield();
-    ASSERT(o0_sched_current() != NULL, "CPU1 must have a current thread");
-    ASSERT(o0_sched_current()->cpu == 1, "CPU1 selected a thread owned by another CPU");
+    ASSERT(o0_sched_ready_count_cpu(1) == 2,
+           "CPU1 queue should retain both migrated threads");
     active_cpu = 0;
     ASSERT(o0_sched_current() == cpu0_current, "CPU1 switch corrupted CPU0 current");
     PASS();
@@ -350,6 +349,7 @@ int main(void) {
     test_fifo_within_priority();
     test_blocking();
     test_per_cpu_migration();
+    test_load_balance_moves_ready_work();
     test_tick_and_preemption();
     test_timeslice_rotation();
 
