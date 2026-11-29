@@ -225,6 +225,8 @@ test: $(BUILD)
 	$(HOST_RUN_ENV) ./$(BUILD)/slab_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/sched_test tests/sched_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/sched_test
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -Ikernel/src -pthread -o $(BUILD)/mpmc_queue_test tests/mpmc_queue_test.c
+	$(HOST_RUN_ENV) ./$(BUILD)/mpmc_queue_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/cpu_test tests/cpu_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/cpu_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/abi_test tests/abi_test.c kernel/src/abi.c
@@ -298,7 +300,7 @@ test: $(BUILD)
 # UndefinedBehaviorSanitizer. Leak detection is on: a test binary that leaks is a
 # failure, not a warning.
 test-sanitize: $(BUILD)
-	rm -f $(BUILD)/pmm_test $(BUILD)/slab_test $(BUILD)/sched_test \
+	rm -f $(BUILD)/pmm_test $(BUILD)/slab_test $(BUILD)/sched_test $(BUILD)/mpmc_queue_test \
 	      $(BUILD)/cpu_test $(BUILD)/abi_test $(BUILD)/elf_test $(BUILD)/pe_test $(BUILD)/pe_fuzz $(BUILD)/acpi_test $(BUILD)/ioapic_test $(BUILD)/lock_order_test $(BUILD)/kaslr_test $(BUILD)/cap_test \
 	      $(BUILD)/block_test $(BUILD)/partition_test $(BUILD)/fs_test $(BUILD)/o0fs_journal_test $(BUILD)/vfs_test $(BUILD)/storage_encode_test \
 	      $(BUILD)/pci_test $(BUILD)/dma_test $(BUILD)/gpu_test $(BUILD)/display_test \
