@@ -58,7 +58,7 @@ HOST_RUN_ENV ?=
 SAN_CFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g
 SAN_ENV := ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 
-.PHONY: help doctor check kernel iso run run-debug test test-sanitize clean framebuffer-check
+.PHONY: help doctor check kernel iso run run-debug test test-p3-host test-sanitize clean framebuffer-check
 
 help:
 	@printf '%s\n' 'Ozero targets:' \
@@ -210,6 +210,13 @@ $(ISO): $(KERNEL) $(LIMINE_DIR)/limine
 
 # Host-side unit tests: the allocator and the scheduler queue are pure C and
 # run on the build host; the kernel image itself is never executed here.
+# P3-only host tests can run even while unrelated legacy host targets are red.
+test-p3-host: $(BUILD)
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/sched_test tests/sched_test.c
+	$(HOST_RUN_ENV) ./$(BUILD)/sched_test
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -Ikernel/src -pthread -o $(BUILD)/mpmc_queue_test tests/mpmc_queue_test.c
+	$(HOST_RUN_ENV) ./$(BUILD)/mpmc_queue_test
+
 test: $(BUILD)
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/pmm_test tests/pmm_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/pmm_test
