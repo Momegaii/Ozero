@@ -526,6 +526,15 @@ void o0_sched_tick(void) {
     if (!preemption_enabled) {
         return;
     }
+
+    /* A failed remote IPI leaves this bit set. The local timer is the bounded
+     * fallback path that eventually services the pending reschedule. */
+    if (__atomic_exchange_n(&o0_cpu_local[cpu].resched_pending, 0u,
+                            __ATOMIC_ACQ_REL) != 0u) {
+        o0_sched_yield();
+        return;
+    }
+
     struct o0_thread *me = runqueues[cpu].current;
     if (me == NULL || !me->preemptible) {
         return;
