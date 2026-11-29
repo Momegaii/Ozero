@@ -212,7 +212,7 @@ $(ISO): $(KERNEL) $(LIMINE_DIR)/limine
 # run on the build host; the kernel image itself is never executed here.
 # P3-only host tests can run even while unrelated legacy host targets are red.
 test-p3-host: $(BUILD)
-	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/sched_test tests/sched_test.c
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -pthread -o $(BUILD)/sched_test tests/sched_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/sched_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -Ikernel/src -pthread -o $(BUILD)/mpmc_queue_test tests/mpmc_queue_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/mpmc_queue_test
