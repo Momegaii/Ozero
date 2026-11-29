@@ -97,15 +97,22 @@ static int64_t sys_handle_dup(uint64_t handle, uint32_t rights) {
 static int64_t sys_handle_info(uint64_t handle, struct o0_uapi_handle_info *user_out) {
     o0_process_t *proc = o0_process_current();
     if (proc == NULL) {
+        o0_serial_puts("OZERO: handle_info FAIL no-process\n");
         return O0_UE_INVAL;
     }
     o0_status st = o0_syscall_arg_check(user_out, sizeof(*user_out), true);
     if (st != O0_OK) {
+        o0_serial_puts("OZERO: handle_info FAIL user-range ");
+        o0_serial_puts(o0_status_name(st));
+        o0_serial_puts("\n");
         return o0_uapi_error_from_status(st);
     }
     struct o0_handle_info info;
     st = o0_handle_info(proc->handles, handle, &info);
     if (st != O0_OK) {
+        o0_serial_puts("OZERO: handle_info FAIL lookup ");
+        o0_serial_puts(o0_status_name(st));
+        o0_serial_puts("\n");
         return o0_uapi_error_from_status(st);
     }
     struct o0_uapi_handle_info out = {
@@ -116,6 +123,17 @@ static int64_t sys_handle_info(uint64_t handle, struct o0_uapi_handle_info *user
         .reserved = 0,
     };
     st = o0_copy_to_user(user_out, &out, sizeof(out));
+    if (st != O0_OK) {
+        o0_serial_puts("OZERO: handle_info FAIL copy-out ");
+        o0_serial_puts(o0_status_name(st));
+        o0_serial_puts("\n");
+    } else {
+        o0_serial_puts("OZERO: handle_info copied type=");
+        o0_serial_dec(out.type);
+        o0_serial_puts(" rights=");
+        o0_serial_dec(out.rights);
+        o0_serial_puts("\n");
+    }
     return ret_status(st);
 }
 
@@ -575,9 +593,19 @@ int64_t o0_syscall_dispatch(struct o0_syscall_frame *frame) {
             return sys_handle_close(frame->rdi);
         case O0_SYS_HANDLE_DUP:
             return sys_handle_dup(frame->rdi, (uint32_t)frame->rsi);
-        case O0_SYS_HANDLE_INFO:
-            return sys_handle_info(
+        case O0_SYS_HANDLE_INFO: {
+            o0_serial_puts("OZERO: syscall handle_info dispatch handle=");
+            o0_serial_hex(frame->rdi);
+            o0_serial_puts(" out=");
+            o0_serial_hex(frame->rsi);
+            o0_serial_puts("\n");
+            int64_t result = sys_handle_info(
                 frame->rdi, (struct o0_uapi_handle_info *)(uintptr_t)frame->rsi);
+            o0_serial_puts("OZERO: syscall handle_info result=");
+            o0_serial_int(result);
+            o0_serial_puts("\n");
+            return result;
+        }
         case O0_SYS_BUDGET_SPLIT:
             return sys_budget_split(frame->rdi, frame->rsi);
         case O0_SYS_BUDGET_INFO:
