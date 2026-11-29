@@ -49,6 +49,8 @@ void o0_arch_set_rsp0(uint64_t rsp0) {
 
 struct o0_cpu_local o0_cpu_local[O0_MAX_CPUS];
 
+static uint32_t ipi_calls;
+static o0_status ipi_result;
 static uint32_t active_cpu;
 static uint32_t online_cpu_count;
 uint32_t o0_cpu_index(void) { return active_cpu; }
@@ -56,7 +58,8 @@ uint32_t o0_cpu_count(void) { return O0_MAX_CPUS; }
 o0_status o0_lapic_send_ipi(uint32_t apic_id, uint32_t vector) {
     (void)apic_id;
     (void)vector;
-    return O0_OK;
+    ++ipi_calls;
+    return ipi_result;
 }
 struct o0_cpu_local *o0_cpu_local_current(void) { return &o0_cpu_local[active_cpu]; }
 uint32_t o0_cpu_local_online_count(void) { return online_cpu_count; }
@@ -166,12 +169,16 @@ static void reset_scheduler(void) {
     pool_used = 0;
     active_cpu = 0;
     online_cpu_count = O0_MAX_CPUS;
+    ipi_calls = 0;
+    ipi_result = O0_OK;
     switches = 0;
     idle_calls = 0;
     thread_tick_calls = 0;
     for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
         o0_cpu_local[i].online = 1;
         o0_cpu_local[i].cpu_index = i;
+        o0_cpu_local[i].apic_id = i;
+        o0_cpu_local[i].resched_pending = 0;
         o0_cpu_local[i].current = 0;
     }
     o0_sched_init();
@@ -188,6 +195,7 @@ static void test_priority_selection(void) {
     struct o0_thread *mid = make_thread("mid", 5);
 
     o0_sched_enqueue(low);
+    o0_sched_enqueue(low); /* duplicate publication must be ignored */
     o0_sched_enqueue(high);
     o0_sched_enqueue(mid);
     ASSERT(o0_sched_ready_count() == 3, "ready count should be 3");
@@ -296,6 +304,23 @@ static void test_per_cpu_migration(void) {
     PASS();
 }
 
+static void test_remote_enqueue_ipi_fallback(void) {
+    TEST("remote enqueue requests reschedule and preserves pending on IPI failure");
+    reset_scheduler();
+
+    struct o0_thread *remote = make_thread("remote", 0);
+    remote->cpu = 1;
+    ipi_result = O0_EIO;
+    o0_sched_enqueue(remote);
+
+    ASSERT(o0_sched_ready_count_cpu(1) == 1,
+           "remote thread must be published to target runqueue");
+    ASSERT(ipi_calls == 1, "remote enqueue must send one reschedule IPI");
+    ASSERT(o0_cpu_local[1].resched_pending == 1,
+           "failed IPI delivery must leave a timer-retry marker");
+    PASS();
+}
+
 static void test_load_balance_moves_ready_work(void) {
     TEST("load balancing moves ready work to idle CPU");
     reset_scheduler();
@@ -350,6 +375,7 @@ int main(void) {
     test_blocking();
     test_per_cpu_migration();
     test_load_balance_moves_ready_work();
+    test_remote_enqueue_ipi_fallback();
     test_tick_and_preemption();
     test_timeslice_rotation();
 
