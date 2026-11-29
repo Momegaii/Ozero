@@ -58,7 +58,7 @@ bool o0_thread_init_system(void) {
         return false;
     }
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
-        thread_table[i].state = O0_THREAD_UNUSED;
+        __atomic_store_n(&thread_table[i].state, O0_THREAD_UNUSED, __ATOMIC_RELEASE);
         thread_table[i].cpu = 0;
         thread_table[i].on_runqueue = false;
         thread_table[i].proc = NULL;
@@ -89,7 +89,7 @@ bool o0_thread_init_system(void) {
 
 struct o0_thread *o0_thread_alloc_slot(void) {
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
-        if (thread_table[i].state == O0_THREAD_UNUSED) {
+        if (__atomic_load_n(&thread_table[i].state, __ATOMIC_ACQUIRE) == O0_THREAD_UNUSED) {
             return &thread_table[i];
         }
     }
@@ -100,7 +100,7 @@ void o0_thread_release_slot(struct o0_thread *thread) {
     if (thread == NULL) {
         return;
     }
-    thread->state = O0_THREAD_UNUSED;
+    __atomic_store_n(&thread->state, O0_THREAD_UNUSED, __ATOMIC_RELEASE);
     thread->cpu = 0;
     thread->on_runqueue = false;
     thread->proc = NULL;
@@ -131,7 +131,7 @@ struct o0_thread *o0_thread_by_index(uint32_t index) {
     if (index >= O0_MAX_THREADS) {
         return NULL;
     }
-    if (thread_table[index].state == O0_THREAD_UNUSED) {
+    if (__atomic_load_n(&thread_table[index].state, __ATOMIC_ACQUIRE) == O0_THREAD_UNUSED) {
         return NULL;
     }
     return &thread_table[index];
@@ -140,7 +140,7 @@ struct o0_thread *o0_thread_by_index(uint32_t index) {
 uint32_t o0_thread_count(void) {
     uint32_t count = 0;
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
-        if (thread_table[i].state != O0_THREAD_UNUSED) {
+        if (__atomic_load_n(&thread_table[i].state, __ATOMIC_ACQUIRE) != O0_THREAD_UNUSED) {
             ++count;
         }
     }
