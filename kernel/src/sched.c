@@ -153,7 +153,7 @@ static void init_idle(struct o0_thread *thread, uint32_t cpu) {
 
 void o0_sched_init(void) {
     for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
-        o0_spin_init_ordered(&runqueues[cpu].lock, 0u);
+        o0_spin_init_ordered(&runqueues[cpu].lock, O0_RUNQUEUE_LOCK_ORDER + cpu);
         runqueues[cpu].head = NULL;
         runqueues[cpu].tail = NULL;
         runqueues[cpu].count = 0;
