@@ -318,6 +318,19 @@ static void test_remote_enqueue_ipi_fallback(void) {
     ASSERT(ipi_calls == 1, "remote enqueue must send one reschedule IPI");
     ASSERT(o0_cpu_local[1].resched_pending == 1,
            "failed IPI delivery must leave a timer-retry marker");
+
+    /* Model an initialized AP idle context and verify the next local timer
+     * services the pending bit even though the IPI transport failed. */
+    runqueues[1].current = &ap_idle[1];
+    o0_cpu_local[1].current = (uint64_t)(uintptr_t)&ap_idle[1];
+    active_cpu = 1;
+    o0_sched_set_preemption(true);
+    o0_sched_tick();
+    ASSERT(o0_sched_current() == remote,
+           "timer fallback did not schedule the remote-ready thread");
+    ASSERT(!remote->on_runqueue,
+           "selected thread must leave the ready queue");
+    active_cpu = 0;
     PASS();
 }
 
