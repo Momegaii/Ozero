@@ -304,6 +304,52 @@ static void test_per_cpu_migration(void) {
     PASS();
 }
 
+static void test_running_migration_handoff(void) {
+    TEST("running migration hands execution back to source CPU");
+
+    /* Local migration: the running thread must leave CPU0 before it is
+     * published on CPU1. */
+    reset_scheduler();
+    struct o0_thread *local = make_thread("local-running", 0);
+    o0_sched_enqueue(local);
+    o0_sched_yield();
+    ASSERT(o0_sched_current() == local, "local worker should be running on CPU0");
+    ASSERT(o0_sched_migrate(local, 1) == O0_OK, "local running migration failed");
+    ASSERT(o0_sched_current() == &boot_thread,
+           "source CPU must switch away from migrated thread");
+    ASSERT(local->cpu == 1 && local->on_runqueue,
+           "local migration must publish thread on target queue");
+
+    /* Remote migration: simulate the target CPU receiving the reschedule IPI
+     * and relinquishing its running thread to CPU0. */
+    reset_scheduler();
+    struct o0_thread *remote = make_thread("remote-running", 0);
+    remote->cpu = 1;
+    runqueues[1].current = &ap_idle[1];
+    o0_cpu_local[1].current = (uint64_t)(uintptr_t)&ap_idle[1];
+    o0_sched_enqueue(remote);
+    active_cpu = 1;
+    o0_sched_yield();
+    ASSERT(o0_sched_current() == remote, "worker should start on CPU1");
+
+    active_cpu = 0;
+    ASSERT(o0_sched_migrate(remote, 0) == O0_OK,
+           "remote running migration request failed");
+    ASSERT(o0_cpu_local[1].resched_pending == 1,
+           "source CPU must receive a reschedule request");
+
+    active_cpu = 1;
+    o0_sched_resched_ipi();
+    ASSERT(o0_sched_current() == &ap_idle[1],
+           "source AP must switch away from migrated thread");
+    ASSERT(remote->cpu == 0 && remote->on_runqueue,
+           "remote thread must be queued on destination CPU0");
+    ASSERT(o0_sched_ready_count_cpu(0) == 1,
+           "destination queue must contain the migrated thread");
+    active_cpu = 0;
+    PASS();
+}
+
 static void test_remote_enqueue_ipi_fallback(void) {
     TEST("remote enqueue requests reschedule and preserves pending on IPI failure");
     reset_scheduler();
@@ -389,6 +435,7 @@ int main(void) {
     test_per_cpu_migration();
     test_load_balance_moves_ready_work();
     test_remote_enqueue_ipi_fallback();
+    test_running_migration_handoff();
     test_tick_and_preemption();
     test_timeslice_rotation();
 
