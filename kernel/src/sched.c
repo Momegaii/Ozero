@@ -69,6 +69,7 @@ static bool scheduler_ready;
 
 /* Load balancing: run every N ticks to redistribute threads across CPUs. */
 #define LB_INTERVAL_TICKS 10u
+#define O0_RUNQUEUE_LOCK_ORDER 16u
 static uint64_t last_lb_tick;
 
 static uint32_t cpu_index(void) {
