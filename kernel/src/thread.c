@@ -60,6 +60,7 @@ bool o0_thread_init_system(void) {
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
         thread_table[i].state = O0_THREAD_UNUSED;
         thread_table[i].cpu = 0;
+        thread_table[i].on_runqueue = false;
         thread_table[i].proc = NULL;
         thread_table[i].rsp = 0;
         thread_table[i].next_ready = NULL;
@@ -101,6 +102,7 @@ void o0_thread_release_slot(struct o0_thread *thread) {
     }
     thread->state = O0_THREAD_UNUSED;
     thread->cpu = 0;
+    thread->on_runqueue = false;
     thread->proc = NULL;
     thread->entry = NULL;
     thread->arg = NULL;
@@ -369,6 +371,7 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
 
     thread->rsp = (uint64_t)(uintptr_t)sp;
     thread->next_ready = NULL;
+    thread->on_runqueue = false;
     thread->wait_next = NULL;
     thread->join_waiter = NULL;
     thread->proc = proc;
