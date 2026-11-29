@@ -317,14 +317,6 @@ static void remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
     }
 }
 
-static void remove_ready(uint32_t cpu, struct o0_thread *target) {
-    o0_irq_state_t irq = o0_irq_save();
-    o0_spin_lock(&runqueues[cpu].lock);
-    remove_ready_locked(cpu, target);
-    o0_spin_unlock(&runqueues[cpu].lock);
-    o0_irq_restore(irq);
-}
-
 static struct o0_thread *take_next(uint32_t cpu) {
     o0_irq_state_t irq = o0_irq_save();
     o0_spin_lock(&runqueues[cpu].lock);
@@ -639,7 +631,13 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
             return O0_OK;
         }
 
-        __atomic_store_n(&thread->cpu, target_cpu, __ATOMIC_RELEASE);
+        uint32_t expected_cpu = old_cpu;
+        if (!__atomic_compare_exchange_n(&thread->cpu, &expected_cpu, target_cpu,
+                                         false, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_ACQUIRE)) {
+            o0_irq_restore(irq);
+            return O0_EAGAIN;
+        }
         if (old_cpu == cpu_index()) {
             o0_irq_restore(irq);
             o0_sched_yield();
@@ -648,15 +646,22 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
 
         struct o0_cpu_local *remote = &o0_cpu_local[old_cpu];
         if (__atomic_load_n(&remote->online, __ATOMIC_ACQUIRE) == 0u) {
-            __atomic_store_n(&thread->cpu, old_cpu, __ATOMIC_RELEASE);
+            expected_cpu = target_cpu;
+            (void)__atomic_compare_exchange_n(&thread->cpu, &expected_cpu, old_cpu,
+                                              false, __ATOMIC_ACQ_REL,
+                                              __ATOMIC_ACQUIRE);
             o0_irq_restore(irq);
             return O0_EINVAL;
         }
         __atomic_store_n(&remote->resched_pending, 1u, __ATOMIC_RELEASE);
         o0_status st = o0_lapic_send_ipi(remote->apic_id, O0_LAPIC_IPI_VECTOR);
         if (st != O0_OK) {
-            __atomic_store_n(&remote->resched_pending, 0u, __ATOMIC_RELEASE);
-            __atomic_store_n(&thread->cpu, old_cpu, __ATOMIC_RELEASE);
+            expected_cpu = target_cpu;
+            (void)__atomic_compare_exchange_n(&thread->cpu, &expected_cpu, old_cpu,
+                                              false, __ATOMIC_ACQ_REL,
+                                              __ATOMIC_ACQUIRE);
+            /* Keep resched_pending set: the source CPU's timer is the fallback
+             * if the IPI transport rejected this request. */
             o0_irq_restore(irq);
             return st;
         }
