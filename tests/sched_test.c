@@ -399,6 +399,88 @@ static void test_running_migration_handoff(void) {
     PASS();
 }
 
+#define P3_CONCURRENT_THREADS 8u
+#define P3_MIGRATORS 4u
+#define P3_MIGRATION_ROUNDS 1000u
+
+static struct o0_thread *p3_threads[P3_CONCURRENT_THREADS];
+static volatile uint32_t p3_migration_failures;
+
+static void *p3_migrator(void *opaque) {
+    uintptr_t id = (uintptr_t)opaque;
+    active_cpu = (uint32_t)(id % O0_MAX_CPUS);
+    for (uint32_t round = 0; round < P3_MIGRATION_ROUNDS; ++round) {
+        for (uint32_t i = 0; i < P3_CONCURRENT_THREADS; ++i) {
+            uint32_t index = (i + (uint32_t)id) % P3_CONCURRENT_THREADS;
+            uint32_t target = (round + i + (uint32_t)id) % O0_MAX_CPUS;
+            o0_status st;
+            uint32_t retries = 0;
+            do {
+                st = o0_sched_migrate(p3_threads[index], target);
+                if (st == O0_EAGAIN) {
+                    ++retries;
+                    sched_yield();
+                }
+            } while (st == O0_EAGAIN && retries < 100u);
+            if (st != O0_OK) {
+                __atomic_add_fetch(&p3_migration_failures, 1u, __ATOMIC_RELAXED);
+            }
+        }
+    }
+    return NULL;
+}
+
+static void *p3_balancer(void *opaque) {
+    (void)opaque;
+    active_cpu = 0;
+    for (uint32_t i = 0; i < 400u; ++i) {
+        o0_sched_tick();
+    }
+    return NULL;
+}
+
+static void test_concurrent_queue_ownership(void) {
+    TEST("concurrent migration and balancing preserve unique queue ownership");
+    reset_scheduler();
+    p3_migration_failures = 0;
+
+    for (uint32_t i = 0; i < P3_CONCURRENT_THREADS; ++i) {
+        char name[24];
+        snprintf(name, sizeof(name), "parallel-%u", i);
+        p3_threads[i] = make_thread(name, 0);
+        o0_sched_enqueue(p3_threads[i]);
+    }
+
+    pthread_t migrators[P3_MIGRATORS];
+    pthread_t balancer;
+    for (uintptr_t i = 0; i < P3_MIGRATORS; ++i) {
+        ASSERT(pthread_create(&migrators[i], NULL, p3_migrator, (void *)i) == 0,
+               "failed to create migration worker");
+    }
+    ASSERT(pthread_create(&balancer, NULL, p3_balancer, NULL) == 0,
+           "failed to create load balancer worker");
+
+    for (uint32_t i = 0; i < P3_MIGRATORS; ++i) pthread_join(migrators[i], NULL);
+    pthread_join(balancer, NULL);
+
+    ASSERT(p3_migration_failures == 0,
+           "concurrent migration returned an unexpected status");
+    uint32_t total = 0;
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        ASSERT(runqueue_valid(cpu), "runqueue invariant failed under concurrency");
+        total += o0_sched_ready_count_cpu(cpu);
+    }
+    ASSERT(total == P3_CONCURRENT_THREADS,
+           "concurrent migration lost or duplicated ready threads");
+    for (uint32_t i = 0; i < P3_CONCURRENT_THREADS; ++i) {
+        ASSERT(p3_threads[i]->state == O0_THREAD_READY &&
+               p3_threads[i]->on_runqueue &&
+               thread_queue_occurrences(p3_threads[i]) == 1,
+               "thread does not have exactly one valid runqueue owner");
+    }
+    PASS();
+}
+
 static void test_remote_enqueue_ipi_fallback(void) {
     TEST("remote enqueue requests reschedule and preserves pending on IPI failure");
     reset_scheduler();
@@ -489,6 +571,7 @@ int main(void) {
     test_load_balance_moves_ready_work();
     test_remote_enqueue_ipi_fallback();
     test_running_migration_handoff();
+    test_concurrent_queue_ownership();
     test_tick_and_preemption();
     test_timeslice_rotation();
 
