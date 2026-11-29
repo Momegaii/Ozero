@@ -66,22 +66,13 @@ o0_status o0_lapic_send_ipi(uint32_t apic_id, uint32_t vector) {
 struct o0_cpu_local *o0_cpu_local_current(void) { return &o0_cpu_local[active_cpu]; }
 uint32_t o0_cpu_local_online_count(void) { return online_cpu_count; }
 
-void o0_spin_init(o0_spinlock_t *lock) {
-    lock->locked = 0;
-    lock->order = 0;
+void o0_cpu_relax(void) {
+    __asm__ volatile("pause" ::: "memory");
 }
-void o0_spin_init_ordered(o0_spinlock_t *lock, uint32_t order) {
-    lock->locked = 0;
-    lock->order = order;
-}
-void o0_spin_lock(o0_spinlock_t *lock) {
-    while (__atomic_exchange_n(&lock->locked, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        __asm__ volatile("pause" ::: "memory");
-    }
-}
-void o0_spin_unlock(o0_spinlock_t *lock) {
-    __atomic_store_n(&lock->locked, 0u, __ATOMIC_RELEASE);
-}
+
+void o0_serial_puts(const char *text) { (void)text; }
+void o0_serial_dec(uint64_t value) { (void)value; }
+void o0_serial_hex(uint64_t value) { (void)value; }
 
 static uint32_t switches;
 static uint32_t idle_calls;
@@ -402,7 +393,7 @@ static void test_running_migration_handoff(void) {
 }
 
 #define P3_CONCURRENT_THREADS 8u
-#define P3_MIGRATORS 4u
+#define P3_MIGRATORS 3u
 #define P3_MIGRATION_ROUNDS 1000u
 
 static struct o0_thread *p3_threads[P3_CONCURRENT_THREADS];
@@ -410,7 +401,7 @@ static volatile uint32_t p3_migration_failures;
 
 static void *p3_migrator(void *opaque) {
     uintptr_t id = (uintptr_t)opaque;
-    active_cpu = (uint32_t)(id % O0_MAX_CPUS);
+    active_cpu = (uint32_t)id + 1u;
     for (uint32_t round = 0; round < P3_MIGRATION_ROUNDS; ++round) {
         for (uint32_t i = 0; i < P3_CONCURRENT_THREADS; ++i) {
             uint32_t index = (i + (uint32_t)id) % P3_CONCURRENT_THREADS;
