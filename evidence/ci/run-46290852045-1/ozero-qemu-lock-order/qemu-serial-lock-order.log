@@ -1,0 +1,37 @@
+
+OZERO: build commit=3b4b2d3d8d21
+OZERO: cpu vendor=AuthenticAMD family=15 model=107 stepping=1 brand=QEMU Virtual CPU version 2.5+
+OZERO: platform=qemu-tcg hypervisor=TCGTCGTCGTCG signature=0x0000000000000000 firmware=BIOS
+OZERO: kernel entry reached
+OZERO: boot tsc start=954078583
+OZERO: lock order check=on
+OZERO: architecture=x86_64
+OZERO: boot protocol=Limine
+OZERO: Limine base revision accepted
+OZERO: IDT installed (CPU exceptions 0-31)
+OZERO: hhdm_offset=0xffff800000000000
+OZERO: boot info populated
+OZERO: acpi cpus=2 ioapics=1 overrides=5 lapic=0x00000000fee00000 bsp_apic=0
+OZERO: kernel_phys=0x000000001fe0f000 kernel_virt=0xffffffff80000000 size=975344
+OZERO: PMM initialised
+OZERO: total memory=535355392
+OZERO: free memory=534048768
+OZERO: CPU long_mode=yes pae=yes nx=yes sse2=yes apic=yes page_1gb=no invariant_tsc=no
+OZERO: framebuffer discovery valid
+OZERO: kaslr layout offset=0x0000000011000000
+OZERO: page tables built
+OZERO: page tables active
+OZERO: smep=off smap=off
+OZERO: gdt+tss installed
+OZERO: framebuffer presentation active physical=0x00000000fd000000 bytes=4096000
+OZERO: framebuffer bars=8 width=1280 height=800
+OZERO: framebuffer sample bar=0 pixel=0x0000000000121836 expected=0x0000000000121836
+OZERO: framebuffer sample bar=1 pixel=0x0000000000185c96 expected=0x0000000000185c96
+OZERO: framebuffer sample bar=2 pixel=0x0000000000149678 expected=0x0000000000149678
+OZERO: framebuffer sample bar=3 pixel=0x0000000000367824 expected=0x0000000000367824
+OZERO: framebuffer sample bar=4 pixel=0x0000000000d2aa20 expected=0x0000000000d2aa20
+OZERO: framebuffer sample bar=5 pixel=0x0000000000d26420 expected=0x0000000000d26420
+OZERO: framebuffer sample bar=6 pixel=0x0000000000782436 expected=0x0000000000782436
+OZERO: framebuffer sample bar=7 pixel=0x0000000000dcdcdc expected=0x0000000000dcdcdc
+OZERO: framebuffer checksum=0x000000008acf6953 expected=0x000000008acf6953
+OZERO: kernel heap ready
