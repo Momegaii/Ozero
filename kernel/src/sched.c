@@ -383,9 +383,16 @@ void o0_sched_yield(void) {
     struct o0_thread *me = runqueues[cpu].current;
 
     if (me != NULL && me->cpu != cpu && me->state == O0_THREAD_RUNNING) {
+        /* The running thread has been assigned to another CPU. Publish it
+         * there, then select from this CPU's ready queue; directly switching
+         * to idle_for(cpu) can leave that idle thread duplicated in the queue. */
         me->state = O0_THREAD_READY;
         o0_sched_enqueue(me);
-        switch_to(idle_for(cpu));
+        struct o0_thread *next = take_next(cpu);
+        if (next == NULL) {
+            next = idle_for(cpu);
+        }
+        switch_to(next);
         o0_irq_restore(irq);
         return;
     }
