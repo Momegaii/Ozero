@@ -1,4 +1,4 @@
-/* Bounded lock-free MPMC queue (Vyukov sequence-number algorithm).
+/* Bounded MPMC queue (Vyukov sequence-number algorithm).
  *
  * Capacity must be a power of two. Producers/consumers may retry on full/empty.
  * Each slot's sequence is the publication/reuse barrier; queue positions are
@@ -39,7 +39,7 @@ static inline bool o0_mpmc_try_push(struct o0_mpmc_queue *q, uint64_t value) {
     for (;;) {
         struct o0_mpmc_slot *slot = &q->slots[pos & O0_MPMC_MASK];
         uint64_t seq = __atomic_load_n(&slot->sequence, __ATOMIC_ACQUIRE);
-        int64_t difference = (int64_t)(seq - pos);
+        int64_t difference = (int64_t)seq - (int64_t)pos;
         if (difference == 0) {
             uint64_t next = pos + 1u;
             if (__atomic_compare_exchange_n(&q->enqueue_pos, &pos, next, true,
@@ -64,7 +64,7 @@ static inline bool o0_mpmc_try_pop(struct o0_mpmc_queue *q, uint64_t *value) {
         struct o0_mpmc_slot *slot = &q->slots[pos & O0_MPMC_MASK];
         uint64_t seq = __atomic_load_n(&slot->sequence, __ATOMIC_ACQUIRE);
         uint64_t expected = pos + 1u;
-        int64_t difference = (int64_t)(seq - expected);
+        int64_t difference = (int64_t)seq - (int64_t)expected;
         if (difference == 0) {
             uint64_t next = pos + 1u;
             if (__atomic_compare_exchange_n(&q->dequeue_pos, &pos, next, true,
