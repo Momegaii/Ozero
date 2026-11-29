@@ -307,6 +307,7 @@ static void remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
                 rq->tail = prev;
             }
             t->next_ready = NULL;
+            t->on_runqueue = false;
             if (rq->count > 0) {
                 --rq->count;
             }
@@ -330,6 +331,10 @@ static struct o0_thread *take_next(uint32_t cpu) {
     struct o0_thread *next = pick_next_locked(cpu);
     if (next != NULL) {
         remove_ready_locked(cpu, next);
+        /* Publish RUNNING before dropping the queue lock. A concurrent
+         * migration must never mistake a selected thread for an unqueued
+         * READY thread and place it on another CPU. */
+        next->state = O0_THREAD_RUNNING;
         if (runqueues[cpu].head != NULL) {
             runqueues[cpu].min_vruntime = runqueues[cpu].head->vruntime;
             for (struct o0_thread *t = runqueues[cpu].head->next_ready; t != NULL; t = t->next_ready) {
