@@ -230,7 +230,7 @@ test: $(BUILD)
 	$(HOST_RUN_ENV) ./$(BUILD)/kaslr_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/slab_test tests/slab_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/slab_test
-	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/sched_test tests/sched_test.c kernel/src/sync.c
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -pthread -o $(BUILD)/sched_test tests/sched_test.c kernel/src/sync.c
 	$(HOST_RUN_ENV) ./$(BUILD)/sched_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -Ikernel/src -pthread -o $(BUILD)/mpmc_queue_test tests/mpmc_queue_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/mpmc_queue_test
