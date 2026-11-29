@@ -399,7 +399,7 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     thread->exit_status = 0;
     thread->id = next_thread_id++;
     thread->cpu = 0;
-    thread->state = O0_THREAD_READY;
+    __atomic_store_n(&thread->state, O0_THREAD_READY, __ATOMIC_RELEASE);
     thread->block_reason = O0_BLOCK_NONE;
     thread->timeslice = 5;
     thread->priority = attr->priority;
@@ -457,7 +457,7 @@ void o0_thread_reap_detached(void) {
     uint32_t cpu = o0_cpu_index();
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
         struct o0_thread *thread = &thread_table[i];
-        if (thread->state != O0_THREAD_EXITED || !thread->detached ||
+        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) != O0_THREAD_EXITED || !thread->detached ||
             thread->joined || thread->join_waiter != NULL ||
             thread->cpu != cpu || thread == o0_sched_current()) {
             continue;
@@ -516,7 +516,7 @@ O0_NORETURN void o0_thread_exit(int status) {
     struct o0_thread *me = o0_sched_current();
 
     if (me != NULL) {
-        me->state = O0_THREAD_EXITED;
+        __atomic_store_n(&me->state, O0_THREAD_EXITED, __ATOMIC_RELEASE);
         me->exited = true;
         me->exit_status = status;
         me->block_reason = O0_BLOCK_NONE;
@@ -622,7 +622,7 @@ void o0_thread_sleep_ns(uint64_t ns) {
 void o0_thread_tick(uint64_t now) {
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
         struct o0_thread *thread = &thread_table[i];
-        if (thread->state != O0_THREAD_BLOCKED ||
+        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) != O0_THREAD_BLOCKED ||
             thread->block_reason != O0_BLOCK_SLEEP) {
             continue;
         }
