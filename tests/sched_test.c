@@ -8,6 +8,8 @@
  */
 
 #include <stdbool.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -51,14 +53,14 @@ struct o0_cpu_local o0_cpu_local[O0_MAX_CPUS];
 
 static uint32_t ipi_calls;
 static o0_status ipi_result;
-static uint32_t active_cpu;
+static _Thread_local uint32_t active_cpu;
 static uint32_t online_cpu_count;
 uint32_t o0_cpu_index(void) { return active_cpu; }
 uint32_t o0_cpu_count(void) { return O0_MAX_CPUS; }
 o0_status o0_lapic_send_ipi(uint32_t apic_id, uint32_t vector) {
     (void)apic_id;
     (void)vector;
-    ++ipi_calls;
+    __atomic_add_fetch(&ipi_calls, 1u, __ATOMIC_RELAXED);
     return ipi_result;
 }
 struct o0_cpu_local *o0_cpu_local_current(void) { return &o0_cpu_local[active_cpu]; }
@@ -72,8 +74,14 @@ void o0_spin_init_ordered(o0_spinlock_t *lock, uint32_t order) {
     lock->locked = 0;
     lock->order = order;
 }
-void o0_spin_lock(o0_spinlock_t *lock) { lock->locked = 1; }
-void o0_spin_unlock(o0_spinlock_t *lock) { lock->locked = 0; }
+void o0_spin_lock(o0_spinlock_t *lock) {
+    while (__atomic_exchange_n(&lock->locked, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+}
+void o0_spin_unlock(o0_spinlock_t *lock) {
+    __atomic_store_n(&lock->locked, 0u, __ATOMIC_RELEASE);
+}
 
 static uint32_t switches;
 static uint32_t idle_calls;
