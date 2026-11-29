@@ -11,8 +11,8 @@
  *     o0_thread_migrate(); the BSP runs the orchestrator thread and also
  *     stresses.
  *   - Each worker hammers a shared atomic counter, a spinlock-protected
- *     counter, a single-producer/single-consumer ring buffer ordered by
- *     release/acquire atomics, and concurrent PMM order-0 alloc/free, then
+ *     counter, a bounded MPMC sequence-number queue, and concurrent PMM
+ *     order-0 alloc/free, then
  *     sleeps to exercise timer wakeups on its CPU.
  *   - The orchestrator runs for a bounded tick deadline, sets the stop flag,
  *     joins every worker, then asserts that every stress dimension made
@@ -143,7 +143,7 @@ static void smp_stress_worker(void *arg) {
         /* Yield so the scheduler and other CPUs make progress. */
         o0_thread_yield();
 
-        /* Brief pause to avoid monopolizing the CPU while spinning on pc_seq. */
+        /* Brief pause to avoid monopolizing the CPU. */
         for (volatile uint32_t spin = 0; spin < 16u; ++spin) {
             o0_cpu_relax();
         }
