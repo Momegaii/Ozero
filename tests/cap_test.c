@@ -114,6 +114,27 @@ void o0_thread_wake_result(struct o0_thread *thread, int64_t status) {
     (void)status;
 }
 
+/* ---------- Host stubs for spinlocks used by handle.c ---------- */
+
+#include "ozero/sync.h"
+
+void o0_spin_init(o0_spinlock_t *lock) {
+    if (lock != NULL) {
+        lock->locked = 0;
+        lock->reserved = 0;
+        lock->order = O0_LOCK_ORDER_DEFAULT;
+        lock->debug_owner = 0;
+    }
+}
+
+void o0_spin_lock(o0_spinlock_t *lock) {
+    (void)lock;
+}
+
+void o0_spin_unlock(o0_spinlock_t *lock) {
+    (void)lock;
+}
+
 static int test_budget_and_memory(void) {
     CHECK(o0_budget_init_system() == O0_OK);
     CHECK(o0_budget_init_system() == O0_EBUSY);

@@ -9,6 +9,7 @@
 #include "ozero/budget.h"
 #include "ozero/object.h"
 #include "ozero/status.h"
+#include "ozero/sync.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,7 @@ struct o0_handle_entry {
 };
 
 struct o0_handle_table {
+    o0_spinlock_t lock;          /* serialises entry lookups/modifications */
     struct o0_handle_entry entries[O0_HANDLE_MAX];
     uint32_t active_count;
     uint32_t reserved;

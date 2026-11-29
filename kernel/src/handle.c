@@ -49,6 +49,7 @@ O0_NODISCARD o0_status o0_handle_table_create(struct o0_budget *budget,
     table->active_count = 0;
     table->reserved = 0;
     table->budget = budget;
+    o0_spin_init(&table->lock);
     *out = table;
     return O0_OK;
 }
@@ -57,14 +58,29 @@ void o0_handle_table_destroy(struct o0_handle_table *table) {
     if (table == NULL) {
         return;
     }
+    /* Collect active objects under the lock, then drop references outside it
+     * to avoid nesting the handle table lock inside object reference counting. */
+    struct o0_object *unref_list[O0_HANDLE_MAX];
+    size_t unref_count = 0;
+    o0_spin_lock(&table->lock);
     for (size_t i = 0; i < O0_HANDLE_MAX; ++i) {
         if (table->entries[i].active) {
             struct o0_object *object = table->entries[i].object;
             table->entries[i].object = NULL;
             table->entries[i].active = false;
             table->entries[i].rights = 0;
-            o0_object_unref(object);
+            table->entries[i].generation = 0;
+            --table->active_count;
+            table->entries[i].reserved = 0;
+            if (unref_count < O0_HANDLE_MAX) {
+                unref_list[unref_count++] = object;
+            }
         }
+    }
+    o0_spin_unlock(&table->lock);
+
+    for (size_t i = 0; i < unref_count; ++i) {
+        o0_object_unref(unref_list[i]);
     }
     struct o0_budget *budget = table->budget;
     table->budget = NULL;
@@ -117,18 +133,24 @@ static o0_status install_locked(struct o0_handle_table *table, struct o0_object 
 O0_NODISCARD o0_status o0_handle_install(struct o0_handle_table *table,
                                          struct o0_object *object, uint32_t rights,
                                          uint64_t *out_handle) {
-    return install_locked(table, object, rights, true, out_handle);
+    o0_spin_lock(&table->lock);
+    o0_status st = install_locked(table, object, rights, true, out_handle);
+    o0_spin_unlock(&table->lock);
+    return st;
 }
 
 O0_NODISCARD o0_status o0_handle_install_owned(struct o0_handle_table *table,
                                                struct o0_object *object,
                                                uint32_t rights, uint64_t *out_handle) {
-    return install_locked(table, object, rights, false, out_handle);
+    o0_spin_lock(&table->lock);
+    o0_status st = install_locked(table, object, rights, false, out_handle);
+    o0_spin_unlock(&table->lock);
+    return st;
 }
 
-O0_NODISCARD o0_status o0_handle_lookup_any(struct o0_handle_table *table,
-                                            uint64_t handle, struct o0_object **out,
-                                            uint32_t *out_rights) {
+/* Lookup without locking: the caller must hold table->lock. */
+static o0_status lookup_any_unlocked(struct o0_handle_table *table, uint64_t handle,
+                                     struct o0_object **out, uint32_t *out_rights) {
     if (table == NULL || out == NULL) {
         return O0_EINVAL;
     }
@@ -150,22 +172,42 @@ O0_NODISCARD o0_status o0_handle_lookup_any(struct o0_handle_table *table,
     return O0_OK;
 }
 
+O0_NODISCARD o0_status o0_handle_lookup_any(struct o0_handle_table *table,
+                                            uint64_t handle, struct o0_object **out,
+                                            uint32_t *out_rights) {
+    if (table == NULL) {
+        return O0_EINVAL;
+    }
+    o0_spin_lock(&table->lock);
+    o0_status st = lookup_any_unlocked(table, handle, out, out_rights);
+    o0_spin_unlock(&table->lock);
+    return st;
+}
+
 O0_NODISCARD o0_status o0_handle_lookup(struct o0_handle_table *table, uint64_t handle,
                                         uint32_t type, uint32_t rights,
                                         struct o0_object **out) {
+    if (table == NULL || out == NULL) {
+        return O0_EINVAL;
+    }
+    o0_spin_lock(&table->lock);
     struct o0_object *object = NULL;
     uint32_t entry_rights = 0;
-    o0_status st = o0_handle_lookup_any(table, handle, &object, &entry_rights);
+    o0_status st = lookup_any_unlocked(table, handle, &object, &entry_rights);
     if (st != O0_OK) {
+        o0_spin_unlock(&table->lock);
         return st;
     }
     if (type != O0_OBJ_NONE && object->type != type) {
+        o0_spin_unlock(&table->lock);
         return O0_ENOENT;
     }
     if ((entry_rights & rights) != rights) {
+        o0_spin_unlock(&table->lock);
         return O0_EPERM;
     }
     *out = object;
+    o0_spin_unlock(&table->lock);
     return O0_OK;
 }
 
@@ -178,8 +220,10 @@ O0_NODISCARD o0_status o0_handle_close(struct o0_handle_table *table, uint64_t h
     if (!decode_handle(handle, &index, &generation)) {
         return O0_ENOENT;
     }
+    o0_spin_lock(&table->lock);
     struct o0_handle_entry *entry = &table->entries[index];
     if (!entry->active || entry->generation != generation) {
+        o0_spin_unlock(&table->lock);
         return O0_ENOENT;
     }
     struct o0_object *object = entry->object;
@@ -193,28 +237,38 @@ O0_NODISCARD o0_status o0_handle_close(struct o0_handle_table *table, uint64_t h
     if (table->active_count > 0) {
         --table->active_count;
     }
+    o0_spin_unlock(&table->lock);
     o0_object_unref(object);
     return O0_OK;
 }
 
 O0_NODISCARD o0_status o0_handle_dup(struct o0_handle_table *table, uint64_t handle,
                                      uint32_t rights, uint64_t *out_handle) {
+    if (table == NULL || out_handle == NULL) {
+        return O0_EINVAL;
+    }
+    o0_spin_lock(&table->lock);
     struct o0_object *object = NULL;
     uint32_t entry_rights = 0;
-    o0_status st = o0_handle_lookup_any(table, handle, &object, &entry_rights);
+    o0_status st = lookup_any_unlocked(table, handle, &object, &entry_rights);
     if (st != O0_OK) {
+        o0_spin_unlock(&table->lock);
         return st;
     }
     if ((entry_rights & O0_RIGHT_DUP) == 0) {
+        o0_spin_unlock(&table->lock);
         return O0_EPERM;
     }
     if ((rights & ~entry_rights) != 0) {
+        o0_spin_unlock(&table->lock);
         return O0_EPERM;
     }
     if (rights == 0) {
         rights = entry_rights;
     }
-    return install_locked(table, object, rights, true, out_handle);
+    st = install_locked(table, object, rights, true, out_handle);
+    o0_spin_unlock(&table->lock);
+    return st;
 }
 
 O0_NODISCARD o0_status o0_handle_take(struct o0_handle_table *table, uint64_t handle,
@@ -228,15 +282,19 @@ O0_NODISCARD o0_status o0_handle_take(struct o0_handle_table *table, uint64_t ha
     if (!decode_handle(handle, &index, &generation)) {
         return O0_ENOENT;
     }
+    o0_spin_lock(&table->lock);
     struct o0_handle_entry *entry = &table->entries[index];
     if (!entry->active || entry->object == NULL ||
         entry->generation != generation) {
+        o0_spin_unlock(&table->lock);
         return O0_ENOENT;
     }
     if (type != O0_OBJ_NONE && entry->object->type != type) {
+        o0_spin_unlock(&table->lock);
         return O0_ENOENT;
     }
     if ((entry->rights & rights) != rights) {
+        o0_spin_unlock(&table->lock);
         return O0_EPERM;
     }
     struct o0_object *object = entry->object;
@@ -251,6 +309,7 @@ O0_NODISCARD o0_status o0_handle_take(struct o0_handle_table *table, uint64_t ha
     if (table->active_count > 0) {
         --table->active_count;
     }
+    o0_spin_unlock(&table->lock);
     *out = object;
     if (out_rights != NULL) {
         *out_rights = entry_rights;
@@ -263,16 +322,22 @@ O0_NODISCARD o0_status o0_handle_info(struct o0_handle_table *table, uint64_t ha
     if (out == NULL) {
         return O0_EINVAL;
     }
+    if (table == NULL) {
+        return O0_EINVAL;
+    }
+    o0_spin_lock(&table->lock);
     struct o0_object *object = NULL;
     uint32_t rights = 0;
-    o0_status st = o0_handle_lookup_any(table, handle, &object, &rights);
+    o0_status st = lookup_any_unlocked(table, handle, &object, &rights);
     if (st != O0_OK) {
+        o0_spin_unlock(&table->lock);
         return st;
     }
     out->handle = handle;
     out->type = object->type;
     out->rights = rights;
     out->charge_bytes = (uint64_t)object->charge_bytes;
+    o0_spin_unlock(&table->lock);
     return O0_OK;
 }
 
@@ -280,5 +345,6 @@ uint32_t o0_handle_free_slots(const struct o0_handle_table *table) {
     if (table == NULL) {
         return 0;
     }
+    /* Read-only hint: no lock, consistent enough for grant/transfer checks. */
     return O0_HANDLE_MAX - table->active_count;
 }

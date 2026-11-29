@@ -8,6 +8,11 @@
  * high-half virtual address), so we never dereference a raw physical address.
  *
  * Page 0 is never returned as a valid allocation.
+ *
+ * Per-CPU page cache: each online CPU maintains a small cache of order-0 pages
+ * (32 frames) to reduce contention on the global bitmap for the common case
+ * of single-page allocations. Caches are refilled from the global allocator
+ * when empty and drained back when full.
  */
 
 #include <stdbool.h>
@@ -15,6 +20,7 @@
 #include <stdint.h>
 
 #include "ozero/boot.h"
+#include "ozero/cpu_local.h"
 #include "ozero/irq.h"
 #include "ozero/mm.h"
 #include "ozero/status.h"
@@ -22,6 +28,7 @@
 
 #define O0_PMM_MAX_REGIONS 64
 #define O0_PMM_BITMAP_MAX_BYTES (256u * 1024u) /* covers up to 8 GiB of RAM */
+#define O0_PMM_PERCPU_CACHE_SIZE 32
 
 /* One bit per page. 0 = free, 1 = allocated. */
 
@@ -43,6 +50,52 @@ static uint8_t *bitmap;
 static uint64_t total_pages;   /* total usable pages tracked */
 static uint64_t free_pages;    /* currently free tracked pages */
 static bool initialised;
+
+/* Per-CPU cache management (only callable when IRQs are disabled and the CPU
+ * is online). */
+
+static inline void pmm_percpu_cache_refill(struct o0_cpu_local *local) {
+    while (local->pmm_cache_count < O0_PMM_PERCPU_CACHE_SIZE) {
+        o0_paddr_t page = o0_pmm_alloc_pages(0);
+        if (page == 0) {
+            break;
+        }
+        local->pmm_cache_pages[local->pmm_cache_count++] = page;
+    }
+}
+
+static inline void pmm_percpu_cache_drain(struct o0_cpu_local *local, uint32_t keep) {
+    while (local->pmm_cache_count > keep) {
+        o0_paddr_t page = local->pmm_cache_pages[--local->pmm_cache_count];
+        o0_pmm_free_pages(page, 0);
+    }
+}
+
+static inline o0_paddr_t pmm_percpu_alloc_page(void) {
+    struct o0_cpu_local *local = o0_cpu_local_current();
+    if (local == NULL || local->online == 0) {
+        return 0;
+    }
+    if (local->pmm_cache_count == 0) {
+        pmm_percpu_cache_refill(local);
+        if (local->pmm_cache_count == 0) {
+            return 0;
+        }
+    }
+    return local->pmm_cache_pages[--local->pmm_cache_count];
+}
+
+static inline void pmm_percpu_free_page(o0_paddr_t page) {
+    struct o0_cpu_local *local = o0_cpu_local_current();
+    if (local == NULL || local->online == 0) {
+        o0_pmm_free_pages(page, 0);
+        return;
+    }
+    if (local->pmm_cache_count >= O0_PMM_PERCPU_CACHE_SIZE) {
+        pmm_percpu_cache_drain(local, O0_PMM_PERCPU_CACHE_SIZE / 2);
+    }
+    local->pmm_cache_pages[local->pmm_cache_count++] = page;
+}
 
 static inline bool test_bit(uint64_t bit) {
     return (bitmap[bit >> 3] >> (bit & 7u)) & 1u;
@@ -228,6 +281,16 @@ o0_status o0_pmm_init(const struct o0_boot_info *bi) {
 O0_NODISCARD o0_paddr_t o0_pmm_alloc_pages(uint32_t order) {
     if (!initialised || order > 63) {
         return 0;
+    }
+
+    /* Fast path for order-0: try per-CPU cache first (no IRQ save needed for
+     * cache access since we only touch current CPU's data). */
+    if (order == 0) {
+        o0_paddr_t page = pmm_percpu_alloc_page();
+        if (page != 0) {
+            return page;
+        }
+        /* Cache empty or not on an online CPU; fall through to global path. */
     }
 
     /* The bitmap is shared with interrupt context (slab growth from a woken
