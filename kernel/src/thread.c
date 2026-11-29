@@ -158,10 +158,15 @@ static void copy_name(char *dst, size_t capacity, const char *src) {
 }
 
 static void make_ready(struct o0_thread *thread) {
-    if (thread == NULL || thread->state != O0_THREAD_BLOCKED) {
+    if (thread == NULL) {
         return;
     }
-    thread->state = O0_THREAD_READY;
+    uint32_t expected = O0_THREAD_BLOCKED;
+    if (!__atomic_compare_exchange_n(&thread->state, &expected, O0_THREAD_READY,
+                                     false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        return;
+    }
     thread->block_reason = O0_BLOCK_NONE;
     o0_sched_enqueue(thread);
 }
@@ -621,11 +626,17 @@ void o0_thread_tick(uint64_t now) {
             thread->block_reason != O0_BLOCK_SLEEP) {
             continue;
         }
-        if (thread->wake_tick != 0 && now >= thread->wake_tick) {
-            thread->wake_tick = 0;
-            thread->state = O0_THREAD_READY;
-            thread->block_reason = O0_BLOCK_NONE;
-            o0_sched_enqueue(thread);
+        uint64_t wake_tick = __atomic_load_n(&thread->wake_tick, __ATOMIC_ACQUIRE);
+        if (wake_tick != 0u && now >= wake_tick) {
+            uint32_t expected = O0_THREAD_BLOCKED;
+            if (__atomic_compare_exchange_n(&thread->state, &expected,
+                                            O0_THREAD_READY, false,
+                                            __ATOMIC_ACQ_REL,
+                                            __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&thread->wake_tick, 0u, __ATOMIC_RELEASE);
+                thread->block_reason = O0_BLOCK_NONE;
+                o0_sched_enqueue(thread);
+            }
         }
     }
 }
