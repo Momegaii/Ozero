@@ -49,7 +49,7 @@ void o0_arch_set_rsp0(uint64_t rsp0) {
 
 struct o0_cpu_local o0_cpu_local[O0_MAX_CPUS];
 
-uint32_t o0_cpu_index(void) { return 0; }
+static uint32_t active_cpu;\nstatic uint32_t online_cpu_count;\nuint32_t o0_cpu_index(void) { return active_cpu; }
 uint32_t o0_cpu_count(void) { return O0_MAX_CPUS; }
 o0_status o0_lapic_send_ipi(uint32_t apic_id, uint32_t vector) {
     (void)apic_id;
@@ -277,8 +277,41 @@ static void test_per_cpu_migration(void) {
     ASSERT(o0_sched_ready_count_cpu(0) == 1, "source queue not decremented");
     ASSERT(o0_sched_ready_count_cpu(1) == 1, "target queue not incremented");
 
-    ASSERT(o0_thread_migrate(a, 1) == O0_ENOTSUP ||
-           o0_thread_migrate(a, 1) == O0_OK, "migration result invalid");
+    ASSERT(o0_thread_migrate(a, 1) == O0_OK,
+           "second ready migration failed");
+    ASSERT(o0_sched_ready_count_cpu(0) == 0, "source queue should be empty");
+    ASSERT(o0_sched_ready_count_cpu(1) == 2, "target queue should own both threads");
+
+    /* Execute CPU1's queue independently; CPU0 must retain its own current. */
+    struct o0_thread *cpu0_current = o0_sched_current();
+    active_cpu = 1;
+    o0_sched_yield();
+    ASSERT(o0_sched_current() != NULL, "CPU1 must have a current thread");
+    ASSERT(o0_sched_current()->cpu == 1, "CPU1 selected a thread owned by another CPU");
+    active_cpu = 0;
+    ASSERT(o0_sched_current() == cpu0_current, "CPU1 switch corrupted CPU0 current");
+    PASS();
+}
+
+static void test_load_balance_moves_ready_work(void) {
+    TEST("load balancing moves ready work to idle CPU");
+    reset_scheduler();
+
+    struct o0_thread *a = make_thread("lb-a", 0);
+    struct o0_thread *b = make_thread("lb-b", 0);
+    struct o0_thread *c = make_thread("lb-c", 0);
+    o0_sched_enqueue(a);
+    o0_sched_enqueue(b);
+    o0_sched_enqueue(c);
+    ASSERT(o0_sched_ready_count_cpu(0) == 3, "initial BSP queue should contain three threads");
+
+    for (uint32_t i = 0; i < 10; ++i) o0_sched_tick();
+    ASSERT(o0_sched_ready_count_cpu(1) == 1,
+           "periodic balancing should move one ready thread to CPU1");
+    ASSERT(o0_sched_ready_count_cpu(0) == 2,
+           "source queue should retain two ready threads");
+    ASSERT(a->cpu == 1 || b->cpu == 1 || c->cpu == 1,
+           "migrated thread CPU ownership was not updated");
     PASS();
 }
 
