@@ -58,8 +58,9 @@ bool o0_thread_init_system(void) {
         return false;
     }
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
-        thread_table[i].state = O0_THREAD_UNUSED;
+        __atomic_store_n(&thread_table[i].state, O0_THREAD_UNUSED, __ATOMIC_RELEASE);
         thread_table[i].cpu = 0;
+        thread_table[i].on_runqueue = false;
         thread_table[i].proc = NULL;
         thread_table[i].rsp = 0;
         thread_table[i].next_ready = NULL;
@@ -88,7 +89,7 @@ bool o0_thread_init_system(void) {
 
 struct o0_thread *o0_thread_alloc_slot(void) {
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
-        if (thread_table[i].state == O0_THREAD_UNUSED) {
+        if (__atomic_load_n(&thread_table[i].state, __ATOMIC_ACQUIRE) == O0_THREAD_UNUSED) {
             return &thread_table[i];
         }
     }
@@ -99,8 +100,9 @@ void o0_thread_release_slot(struct o0_thread *thread) {
     if (thread == NULL) {
         return;
     }
-    thread->state = O0_THREAD_UNUSED;
+    __atomic_store_n(&thread->state, O0_THREAD_UNUSED, __ATOMIC_RELEASE);
     thread->cpu = 0;
+    thread->on_runqueue = false;
     thread->proc = NULL;
     thread->entry = NULL;
     thread->arg = NULL;
@@ -129,7 +131,7 @@ struct o0_thread *o0_thread_by_index(uint32_t index) {
     if (index >= O0_MAX_THREADS) {
         return NULL;
     }
-    if (thread_table[index].state == O0_THREAD_UNUSED) {
+    if (__atomic_load_n(&thread_table[index].state, __ATOMIC_ACQUIRE) == O0_THREAD_UNUSED) {
         return NULL;
     }
     return &thread_table[index];
@@ -138,7 +140,7 @@ struct o0_thread *o0_thread_by_index(uint32_t index) {
 uint32_t o0_thread_count(void) {
     uint32_t count = 0;
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
-        if (thread_table[i].state != O0_THREAD_UNUSED) {
+        if (__atomic_load_n(&thread_table[i].state, __ATOMIC_ACQUIRE) != O0_THREAD_UNUSED) {
             ++count;
         }
     }
@@ -156,10 +158,15 @@ static void copy_name(char *dst, size_t capacity, const char *src) {
 }
 
 static void make_ready(struct o0_thread *thread) {
-    if (thread == NULL || thread->state != O0_THREAD_BLOCKED) {
+    if (thread == NULL) {
         return;
     }
-    thread->state = O0_THREAD_READY;
+    uint32_t expected = O0_THREAD_BLOCKED;
+    if (!__atomic_compare_exchange_n(&thread->state, &expected, O0_THREAD_READY,
+                                     false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        return;
+    }
     thread->block_reason = O0_BLOCK_NONE;
     o0_sched_enqueue(thread);
 }
@@ -369,6 +376,7 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
 
     thread->rsp = (uint64_t)(uintptr_t)sp;
     thread->next_ready = NULL;
+    thread->on_runqueue = false;
     thread->wait_next = NULL;
     thread->join_waiter = NULL;
     thread->proc = proc;
@@ -391,7 +399,7 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     thread->exit_status = 0;
     thread->id = next_thread_id++;
     thread->cpu = 0;
-    thread->state = O0_THREAD_READY;
+    __atomic_store_n(&thread->state, O0_THREAD_READY, __ATOMIC_RELEASE);
     thread->block_reason = O0_BLOCK_NONE;
     thread->timeslice = 5;
     thread->priority = attr->priority;
@@ -449,7 +457,7 @@ void o0_thread_reap_detached(void) {
     uint32_t cpu = o0_cpu_index();
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
         struct o0_thread *thread = &thread_table[i];
-        if (thread->state != O0_THREAD_EXITED || !thread->detached ||
+        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) != O0_THREAD_EXITED || !thread->detached ||
             thread->joined || thread->join_waiter != NULL ||
             thread->cpu != cpu || thread == o0_sched_current()) {
             continue;
@@ -508,7 +516,7 @@ O0_NORETURN void o0_thread_exit(int status) {
     struct o0_thread *me = o0_sched_current();
 
     if (me != NULL) {
-        me->state = O0_THREAD_EXITED;
+        __atomic_store_n(&me->state, O0_THREAD_EXITED, __ATOMIC_RELEASE);
         me->exited = true;
         me->exit_status = status;
         me->block_reason = O0_BLOCK_NONE;
@@ -605,24 +613,30 @@ void o0_thread_sleep_ns(uint64_t ns) {
         o0_irq_restore(irq);
         return;
     }
-    me->wake_tick = o0_sched_ticks() + ticks;
+    __atomic_store_n(&me->wake_tick, o0_sched_ticks() + ticks, __ATOMIC_RELEASE);
     o0_sched_block(O0_BLOCK_SLEEP);
-    me->wake_tick = 0;
+    __atomic_store_n(&me->wake_tick, 0u, __ATOMIC_RELEASE);
     o0_irq_restore(irq);
 }
 
 void o0_thread_tick(uint64_t now) {
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
         struct o0_thread *thread = &thread_table[i];
-        if (thread->state != O0_THREAD_BLOCKED ||
+        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) != O0_THREAD_BLOCKED ||
             thread->block_reason != O0_BLOCK_SLEEP) {
             continue;
         }
-        if (thread->wake_tick != 0 && now >= thread->wake_tick) {
-            thread->wake_tick = 0;
-            thread->state = O0_THREAD_READY;
-            thread->block_reason = O0_BLOCK_NONE;
-            o0_sched_enqueue(thread);
+        uint64_t wake_tick = __atomic_load_n(&thread->wake_tick, __ATOMIC_ACQUIRE);
+        if (wake_tick != 0u && now >= wake_tick) {
+            uint32_t expected = O0_THREAD_BLOCKED;
+            if (__atomic_compare_exchange_n(&thread->state, &expected,
+                                            O0_THREAD_READY, false,
+                                            __ATOMIC_ACQ_REL,
+                                            __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&thread->wake_tick, 0u, __ATOMIC_RELEASE);
+                thread->block_reason = O0_BLOCK_NONE;
+                o0_sched_enqueue(thread);
+            }
         }
     }
 }

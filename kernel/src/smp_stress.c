@@ -11,8 +11,8 @@
  *     o0_thread_migrate(); the BSP runs the orchestrator thread and also
  *     stresses.
  *   - Each worker hammers a shared atomic counter, a spinlock-protected
- *     counter, a single-producer/single-consumer ring buffer ordered by
- *     release/acquire atomics, and concurrent PMM order-0 alloc/free, then
+ *     counter, a bounded MPMC sequence-number queue, and concurrent PMM
+ *     order-0 alloc/free, then
  *     sleeps to exercise timer wakeups on its CPU.
  *   - The orchestrator runs for a bounded tick deadline, sets the stop flag,
  *     joins every worker, then asserts that every stress dimension made
@@ -34,9 +34,9 @@
 
 #include "serial.h"
 #include "thread_internal.h"
+#include "mpmc_queue.h"
 
 #define O0_STRESS_TICKS 300u          /* ~3 seconds at 100 Hz; bounded runtime */
-#define O0_PC_SLOTS 8u                /* producer-consumer ring slots (power of two) */
 #define O0_MAX_STRESS_CPUS (O0_MAX_CPUS - 1u) /* workers = APs only; BSP orchestrates */
 
 /* ---------- Shared stress state ---------- */
@@ -48,13 +48,13 @@ static o0_spinlock_t stress_spinlock = O0_SPINLOCK_INIT;
 static volatile uint64_t stress_stop;            /* set by orchestrator to end */
 static volatile uint64_t stress_start_tick;      /* deadline reference */
 
-/* Producer-consumer (acquire/release ordering): a single shared sequence
- * numbers each slot exactly once. A producer writes data then release-stores
- * the slot-ready flag; a consumer acquire-loads the flag before reading. */
-static volatile uint64_t pc_seq;                 /* next sequence number */
-static volatile uint64_t pc_ready[O0_PC_SLOTS];  /* per-slot release/acquire flag */
-static uint64_t pc_buffer[O0_PC_SLOTS];          /* data, index = seq % O0_PC_SLOTS */
-static volatile uint64_t pc_mismatches;          /* data read != sequence: ordering bug */
+/* Bounded multi-producer/multi-consumer queue. All CPUs both produce and
+ * consume; per-slot sequence numbers provide publication and reuse ordering. */
+static struct o0_mpmc_queue pc_queue;
+static volatile uint64_t pc_seq;
+static volatile uint64_t pc_pushed;
+static volatile uint64_t pc_popped;
+static volatile uint64_t pc_mismatches;
 
 /* Concurrent PMM: order-0 alloc/free from every worker. */
 static volatile uint64_t pmm_allocated;          /* pages currently held (tracked) */
@@ -89,27 +89,28 @@ static void smp_stress_worker(void *arg) {
         ++stress_spinlock_counter;
         o0_spin_unlock(&stress_spinlock);
 
-        /* 3. Producer-consumer with acquire/release ordering. Produce one
-         * slot, then consume one slot. Producing first guarantees progress
-         * even if every worker is a consumer on this iteration. */
+        /* 3. MPMC queue: retry a full enqueue, but never block the CPU while
+         * waiting; every participant also consumes on each pass. */
         {
-            uint64_t seq = __atomic_add_fetch(&pc_seq, 1u, __ATOMIC_RELEASE) - 1u;
-            uint32_t index = (uint32_t)(seq & (O0_PC_SLOTS - 1u));
-            pc_buffer[index] = seq;                              /* write data */
-            __atomic_store_n(&pc_ready[index], 1u, __ATOMIC_RELEASE); /* publish */
+            uint64_t value = __atomic_fetch_add(&pc_seq, 1u, __ATOMIC_RELAXED);
+            while (!o0_mpmc_try_push(&pc_queue, value)) {
+                uint64_t discarded;
+                if (o0_mpmc_try_pop(&pc_queue, &discarded)) {
+                    __atomic_add_fetch(&pc_popped, 1u, __ATOMIC_RELAXED);
+                } else {
+                    o0_cpu_relax();
+                }
+            }
+            __atomic_add_fetch(&pc_pushed, 1u, __ATOMIC_RELAXED);
         }
         {
-            uint64_t seq = __atomic_add_fetch(&pc_seq, 1u, __ATOMIC_RELEASE) - 1u;
-            uint32_t index = (uint32_t)(seq & (O0_PC_SLOTS - 1u));
-            /* Acquire: observe the producer's release before reading data. */
-            while (__atomic_load_n(&pc_ready[index], __ATOMIC_ACQUIRE) == 0u) {
-                o0_cpu_relax();
+            uint64_t value;
+            if (o0_mpmc_try_pop(&pc_queue, &value)) {
+                if (value >= __atomic_load_n(&pc_seq, __ATOMIC_ACQUIRE)) {
+                    __atomic_add_fetch(&pc_mismatches, 1u, __ATOMIC_RELAXED);
+                }
+                __atomic_add_fetch(&pc_popped, 1u, __ATOMIC_RELAXED);
             }
-            uint64_t value = pc_buffer[index];                  /* synchronized read */
-            if (value != seq) {
-                __atomic_add_fetch(&pc_mismatches, 1u, __ATOMIC_RELEASE);
-            }
-            __atomic_store_n(&pc_ready[index], 0u, __ATOMIC_RELEASE); /* recycle */
         }
 
         /* 4. Concurrent PMM order-0 alloc/free, leak-tracked. */
@@ -142,7 +143,7 @@ static void smp_stress_worker(void *arg) {
         /* Yield so the scheduler and other CPUs make progress. */
         o0_thread_yield();
 
-        /* Brief pause to avoid monopolizing the CPU while spinning on pc_seq. */
+        /* Brief pause to avoid monopolizing the CPU. */
         for (volatile uint32_t spin = 0; spin < 16u; ++spin) {
             o0_cpu_relax();
         }
@@ -178,11 +179,10 @@ o0_status o0_smp_concurrency_stress(void) {
     stress_spinlock_counter = 0;
     o0_spin_init(&stress_spinlock);
     stress_stop = 0;
+    o0_mpmc_init(&pc_queue);
     pc_seq = 0;
-    for (uint32_t i = 0; i < O0_PC_SLOTS; ++i) {
-        pc_ready[i] = 0;
-        pc_buffer[i] = 0;
-    }
+    pc_pushed = 0;
+    pc_popped = 0;
     pc_mismatches = 0;
     pmm_allocated = 0;
     pmm_alloc_count = 0;
@@ -243,6 +243,18 @@ o0_status o0_smp_concurrency_stress(void) {
         o0_spin_lock(&stress_spinlock);
         ++stress_spinlock_counter;
         o0_spin_unlock(&stress_spinlock);
+        {
+            uint64_t value = __atomic_fetch_add(&pc_seq, 1u, __ATOMIC_RELAXED);
+            if (o0_mpmc_try_push(&pc_queue, value)) {
+                __atomic_add_fetch(&pc_pushed, 1u, __ATOMIC_RELAXED);
+            }
+            if (o0_mpmc_try_pop(&pc_queue, &value)) {
+                if (value >= __atomic_load_n(&pc_seq, __ATOMIC_ACQUIRE)) {
+                    __atomic_add_fetch(&pc_mismatches, 1u, __ATOMIC_RELAXED);
+                }
+                __atomic_add_fetch(&pc_popped, 1u, __ATOMIC_RELAXED);
+            }
+        }
         o0_thread_yield();
         for (volatile uint32_t spin = 0; spin < 16u; ++spin) {
             o0_cpu_relax();
@@ -260,6 +272,17 @@ o0_status o0_smp_concurrency_stress(void) {
         }
     }
 
+    /* Drain all successfully published items after every producer exits. */
+    {
+        uint64_t value;
+        while (o0_mpmc_try_pop(&pc_queue, &value)) {
+            if (value >= __atomic_load_n(&pc_seq, __ATOMIC_ACQUIRE)) {
+                __atomic_add_fetch(&pc_mismatches, 1u, __ATOMIC_RELAXED);
+            }
+            __atomic_add_fetch(&pc_popped, 1u, __ATOMIC_RELAXED);
+        }
+    }
+
     /* ---------- Acceptance checks ---------- */
     uint64_t seen_iters = 0;
     for (uint32_t i = 0; i < worker_count; ++i) {
@@ -274,9 +297,13 @@ o0_status o0_smp_concurrency_stress(void) {
         o0_serial_puts("OZERO: smp stress FAILED spinlock counter did not advance\n");
         return O0_EIO;
     }
-    if (pc_mismatches != 0u) {
-        o0_serial_puts("OZERO: smp stress FAILED producer-consumer mismatch=");
+    if (pc_mismatches != 0u || pc_pushed != pc_popped) {
+        o0_serial_puts("OZERO: smp stress FAILED MPMC mismatches=");
         o0_serial_dec(pc_mismatches);
+        o0_serial_puts(" pushed=");
+        o0_serial_dec(pc_pushed);
+        o0_serial_puts(" popped=");
+        o0_serial_dec(pc_popped);
         o0_serial_puts("\n");
         return O0_EIO;
     }
@@ -298,7 +325,11 @@ o0_status o0_smp_concurrency_stress(void) {
     o0_serial_puts("OZERO: smp stress spinlock OK count=");
     o0_serial_dec(stress_spinlock_counter);
     o0_serial_puts("\n");
-    o0_serial_puts("OZERO: smp stress producer-consumer OK mismatches=");
+    o0_serial_puts("OZERO: smp stress MPMC OK pushed=");
+    o0_serial_dec(pc_pushed);
+    o0_serial_puts(" popped=");
+    o0_serial_dec(pc_popped);
+    o0_serial_puts(" mismatches=");
     o0_serial_dec(pc_mismatches);
     o0_serial_puts("\n");
     o0_serial_puts("OZERO: smp stress pmm OK allocs=");

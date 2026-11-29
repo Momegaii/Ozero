@@ -58,7 +58,7 @@ HOST_RUN_ENV ?=
 SAN_CFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g
 SAN_ENV := ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 
-.PHONY: help doctor check kernel iso run run-debug test test-sanitize clean framebuffer-check
+.PHONY: help doctor check kernel iso run run-debug test test-p3-host test-sanitize clean framebuffer-check
 
 help:
 	@printf '%s\n' 'Ozero targets:' \
@@ -210,6 +210,13 @@ $(ISO): $(KERNEL) $(LIMINE_DIR)/limine
 
 # Host-side unit tests: the allocator and the scheduler queue are pure C and
 # run on the build host; the kernel image itself is never executed here.
+# P3-only host tests can run even while unrelated legacy host targets are red.
+test-p3-host: $(BUILD)
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -pthread -o $(BUILD)/sched_test tests/sched_test.c kernel/src/sync.c
+	$(HOST_RUN_ENV) ./$(BUILD)/sched_test
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -Ikernel/src -pthread -o $(BUILD)/mpmc_queue_test tests/mpmc_queue_test.c
+	$(HOST_RUN_ENV) ./$(BUILD)/mpmc_queue_test
+
 test: $(BUILD)
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/pmm_test tests/pmm_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/pmm_test
@@ -223,8 +230,10 @@ test: $(BUILD)
 	$(HOST_RUN_ENV) ./$(BUILD)/kaslr_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/slab_test tests/slab_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/slab_test
-	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/sched_test tests/sched_test.c
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -pthread -o $(BUILD)/sched_test tests/sched_test.c kernel/src/sync.c
 	$(HOST_RUN_ENV) ./$(BUILD)/sched_test
+	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -Ikernel/src -pthread -o $(BUILD)/mpmc_queue_test tests/mpmc_queue_test.c
+	$(HOST_RUN_ENV) ./$(BUILD)/mpmc_queue_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/cpu_test tests/cpu_test.c
 	$(HOST_RUN_ENV) ./$(BUILD)/cpu_test
 	$(CC) $(HOST_CFLAGS) $(HOST_EXTRA_CFLAGS) -o $(BUILD)/abi_test tests/abi_test.c kernel/src/abi.c
@@ -298,7 +307,7 @@ test: $(BUILD)
 # UndefinedBehaviorSanitizer. Leak detection is on: a test binary that leaks is a
 # failure, not a warning.
 test-sanitize: $(BUILD)
-	rm -f $(BUILD)/pmm_test $(BUILD)/slab_test $(BUILD)/sched_test \
+	rm -f $(BUILD)/pmm_test $(BUILD)/slab_test $(BUILD)/sched_test $(BUILD)/mpmc_queue_test \
 	      $(BUILD)/cpu_test $(BUILD)/abi_test $(BUILD)/elf_test $(BUILD)/pe_test $(BUILD)/pe_fuzz $(BUILD)/acpi_test $(BUILD)/ioapic_test $(BUILD)/lock_order_test $(BUILD)/kaslr_test $(BUILD)/cap_test \
 	      $(BUILD)/block_test $(BUILD)/partition_test $(BUILD)/fs_test $(BUILD)/o0fs_journal_test $(BUILD)/vfs_test $(BUILD)/storage_encode_test \
 	      $(BUILD)/pci_test $(BUILD)/dma_test $(BUILD)/gpu_test $(BUILD)/display_test \
