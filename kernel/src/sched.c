@@ -219,7 +219,7 @@ bool o0_sched_preemption_enabled(void) {
 void o0_sched_note_resume(struct o0_thread *thread) {
     if (thread != NULL) {
         thread->timeslice = O0_DEFAULT_TIMESLICE;
-        thread->state = O0_THREAD_RUNNING;
+        __atomic_store_n(&thread->state, O0_THREAD_RUNNING, __ATOMIC_RELEASE);
         thread->weight = thread_weight(thread);
     }
 }
@@ -356,7 +356,7 @@ static void switch_to(struct o0_thread *next) {
         return;
     }
 
-    next->state = O0_THREAD_RUNNING;
+    __atomic_store_n(&next->state, O0_THREAD_RUNNING, __ATOMIC_RELEASE);
     next->timeslice = O0_DEFAULT_TIMESLICE;
     rq->current = next;
 
@@ -404,8 +404,8 @@ void o0_sched_yield(void) {
         return;
     }
 
-    if (me != NULL && me->state == O0_THREAD_RUNNING) {
-        me->state = O0_THREAD_READY;
+    if (me != NULL && __atomic_load_n(&me->state, __ATOMIC_ACQUIRE) == O0_THREAD_RUNNING) {
+        __atomic_store_n(&me->state, O0_THREAD_READY, __ATOMIC_RELEASE);
         o0_sched_enqueue(me);
     }
 
