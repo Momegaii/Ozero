@@ -588,97 +588,83 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
         return O0_OK;
     }
 
-    if (thread->state == O0_THREAD_READY) {
-        uint32_t first = old_cpu < target_cpu ? old_cpu : target_cpu;
-        uint32_t second = old_cpu < target_cpu ? target_cpu : old_cpu;
-        o0_spin_lock(&runqueues[first].lock);
-        o0_spin_lock(&runqueues[second].lock);
+    /* Serialize migration against enqueue/dequeue on both CPUs. This closes
+     * the RUNNING->READY race: if the source is already publishing the thread,
+     * we see and transfer its queue membership; otherwise its enqueue retries
+     * against the new CPU after we release these locks. */
+    uint32_t first = old_cpu < target_cpu ? old_cpu : target_cpu;
+    uint32_t second = old_cpu < target_cpu ? target_cpu : old_cpu;
+    o0_spin_lock(&runqueues[first].lock);
+    o0_spin_lock(&runqueues[second].lock);
 
-        if (__atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE) != old_cpu) {
-            o0_spin_unlock(&runqueues[second].lock);
-            o0_spin_unlock(&runqueues[first].lock);
-            o0_irq_restore(irq);
-            return O0_EAGAIN;
-        }
-
-        if (thread->state == O0_THREAD_READY) {
-            bool queued = thread->on_runqueue;
-            if (queued) {
-                remove_ready_locked(old_cpu, thread);
-            }
-            __atomic_store_n(&thread->cpu, target_cpu, __ATOMIC_RELEASE);
-            if (queued) {
-                struct o0_runqueue *dst = &runqueues[target_cpu];
-                if (thread->vruntime < dst->min_vruntime) {
-                    thread->vruntime = dst->min_vruntime;
-                }
-                append_ready_locked(dst, thread);
-            }
-
-            o0_spin_unlock(&runqueues[second].lock);
-            o0_spin_unlock(&runqueues[first].lock);
-            o0_irq_restore(irq);
-            if (queued) notify_resched(target_cpu);
-            return O0_OK;
-        }
-
-        /* The source CPU selected it before we acquired both queue locks.
-         * Drop the pair and use the RUNNING handoff below. */
+    if (__atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE) != old_cpu) {
         o0_spin_unlock(&runqueues[second].lock);
         o0_spin_unlock(&runqueues[first].lock);
+        o0_irq_restore(irq);
+        return O0_EAGAIN;
     }
 
-    if (thread->state == O0_THREAD_RUNNING) {
-        old_cpu = __atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE);
-        if (old_cpu >= O0_MAX_CPUS) {
-            o0_irq_restore(irq);
-            return O0_EINVAL;
+    uint32_t state = thread->state;
+    bool queued = thread->on_runqueue;
+    if (state == O0_THREAD_READY) {
+        if (queued) {
+            remove_ready_locked(old_cpu, thread);
         }
-        if (old_cpu == target_cpu) {
-            o0_irq_restore(irq);
-            return O0_OK;
-        }
-
-        uint32_t expected_cpu = old_cpu;
-        if (!__atomic_compare_exchange_n(&thread->cpu, &expected_cpu, target_cpu,
-                                         false, __ATOMIC_ACQ_REL,
-                                         __ATOMIC_ACQUIRE)) {
-            o0_irq_restore(irq);
-            return O0_EAGAIN;
-        }
-        if (old_cpu == cpu_index()) {
-            o0_irq_restore(irq);
-            o0_sched_yield();
-            return O0_OK;
+        __atomic_store_n(&thread->cpu, target_cpu, __ATOMIC_RELEASE);
+        if (queued) {
+            struct o0_runqueue *dst = &runqueues[target_cpu];
+            if (thread->vruntime < dst->min_vruntime) {
+                thread->vruntime = dst->min_vruntime;
+            }
+            append_ready_locked(dst, thread);
         }
 
-        struct o0_cpu_local *remote = &o0_cpu_local[old_cpu];
-        if (__atomic_load_n(&remote->online, __ATOMIC_ACQUIRE) == 0u) {
-            expected_cpu = target_cpu;
-            (void)__atomic_compare_exchange_n(&thread->cpu, &expected_cpu, old_cpu,
-                                              false, __ATOMIC_ACQ_REL,
-                                              __ATOMIC_ACQUIRE);
-            o0_irq_restore(irq);
-            return O0_EINVAL;
-        }
-        __atomic_store_n(&remote->resched_pending, 1u, __ATOMIC_RELEASE);
-        o0_status st = o0_lapic_send_ipi(remote->apic_id, O0_LAPIC_IPI_VECTOR);
-        if (st != O0_OK) {
-            expected_cpu = target_cpu;
-            (void)__atomic_compare_exchange_n(&thread->cpu, &expected_cpu, old_cpu,
-                                              false, __ATOMIC_ACQ_REL,
-                                              __ATOMIC_ACQUIRE);
-            /* Keep resched_pending set: the source CPU's timer is the fallback
-             * if the IPI transport rejected this request. */
-            o0_irq_restore(irq);
-            return st;
-        }
+        o0_spin_unlock(&runqueues[second].lock);
+        o0_spin_unlock(&runqueues[first].lock);
+        o0_irq_restore(irq);
+        if (queued) notify_resched(target_cpu);
+        return O0_OK;
+    }
+
+    if (state == O0_THREAD_BLOCKED) {
+        /* A blocked thread has no queue membership. Its next wakeup will use
+         * the new CPU, and does not need an immediate reschedule. */
+        __atomic_store_n(&thread->cpu, target_cpu, __ATOMIC_RELEASE);
+        o0_spin_unlock(&runqueues[second].lock);
+        o0_spin_unlock(&runqueues[first].lock);
         o0_irq_restore(irq);
         return O0_OK;
     }
 
+    if (state != O0_THREAD_RUNNING ||
+        runqueues[old_cpu].current != thread || queued) {
+        o0_spin_unlock(&runqueues[second].lock);
+        o0_spin_unlock(&runqueues[first].lock);
+        o0_irq_restore(irq);
+        return O0_EBUSY;
+    }
+
+    /* RUNNING ownership changes first; the source CPU is the only CPU allowed
+     * to stop the current context and publish it to the destination queue. */
+    __atomic_store_n(&thread->cpu, target_cpu, __ATOMIC_RELEASE);
+    o0_spin_unlock(&runqueues[second].lock);
+    o0_spin_unlock(&runqueues[first].lock);
     o0_irq_restore(irq);
-    return O0_EINVAL;
+
+    if (old_cpu == cpu_index()) {
+        o0_sched_yield();
+        return O0_OK;
+    }
+
+    struct o0_cpu_local *remote = &o0_cpu_local[old_cpu];
+    __atomic_store_n(&remote->resched_pending, 1u, __ATOMIC_RELEASE);
+    o0_status st = o0_lapic_send_ipi(remote->apic_id, O0_LAPIC_IPI_VECTOR);
+    if (st != O0_OK) {
+        /* Keep the placement and pending bit: the source timer will complete
+         * the handoff if the IPI transport rejects this delivery. */
+        return O0_EAGAIN;
+    }
+    return O0_OK;
 }
 
 void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
