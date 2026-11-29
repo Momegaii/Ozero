@@ -133,7 +133,7 @@ static void notify_resched(uint32_t cpu) {
 static void init_idle(struct o0_thread *thread, uint32_t cpu) {
     *thread = (struct o0_thread){0};
     thread->id = cpu == 0u ? 0u : 0x80000000u + cpu;
-    thread->state = O0_THREAD_RUNNING;
+    __atomic_store_n(&thread->state, O0_THREAD_RUNNING, __ATOMIC_RELEASE);
     thread->priority = O0_THREAD_PRIORITY_IDLE;
     thread->preemptible = false;
     thread->timeslice = O0_DEFAULT_TIMESLICE;
@@ -249,7 +249,7 @@ void o0_sched_enqueue(struct o0_thread *thread) {
             o0_irq_restore(irq);
             continue;
         }
-        if (thread->state != O0_THREAD_READY || thread->on_runqueue) {
+        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) != O0_THREAD_READY || thread->on_runqueue) {
             o0_spin_unlock(&rq->lock);
             o0_irq_restore(irq);
             return;
@@ -327,7 +327,7 @@ static struct o0_thread *take_next(uint32_t cpu) {
         /* Publish RUNNING before dropping the queue lock. A concurrent
          * migration must never mistake a selected thread for an unqueued
          * READY thread and place it on another CPU. */
-        next->state = O0_THREAD_RUNNING;
+        __atomic_store_n(&next->state, O0_THREAD_RUNNING, __ATOMIC_RELEASE);
         if (runqueues[cpu].head != NULL) {
             runqueues[cpu].min_vruntime = runqueues[cpu].head->vruntime;
             for (struct o0_thread *t = runqueues[cpu].head->next_ready; t != NULL; t = t->next_ready) {
@@ -382,11 +382,11 @@ void o0_sched_yield(void) {
     uint32_t cpu = cpu_index();
     struct o0_thread *me = runqueues[cpu].current;
 
-    if (me != NULL && me->cpu != cpu && me->state == O0_THREAD_RUNNING) {
+    if (me != NULL && me->cpu != cpu && __atomic_load_n(&me->state, __ATOMIC_ACQUIRE) == O0_THREAD_RUNNING) {
         /* The running thread has been assigned to another CPU. Publish it
          * there, then select from this CPU's ready queue; directly switching
          * to idle_for(cpu) can leave that idle thread duplicated in the queue. */
-        me->state = O0_THREAD_READY;
+        __atomic_store_n(&me->state, O0_THREAD_READY, __ATOMIC_RELEASE);
         o0_sched_enqueue(me);
         struct o0_thread *next = take_next(cpu);
         if (next == NULL) {
@@ -421,7 +421,7 @@ void o0_sched_block(uint32_t reason) {
         o0_irq_restore(irq);
         return;
     }
-    me->state = O0_THREAD_BLOCKED;
+    __atomic_store_n(&me->state, O0_THREAD_BLOCKED, __ATOMIC_RELEASE);
     me->block_reason = reason;
     me->timeslice = O0_DEFAULT_TIMESLICE;
 
@@ -433,7 +433,7 @@ void o0_sched_block(uint32_t reason) {
             o0_irq_restore(irq);
             return;
         }
-        me->state = O0_THREAD_RUNNING;
+        __atomic_store_n(&me->state, O0_THREAD_RUNNING, __ATOMIC_RELEASE);
         me->block_reason = O0_BLOCK_NONE;
         o0_irq_restore(irq);
         return;
@@ -604,7 +604,7 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
         return O0_EAGAIN;
     }
 
-    uint32_t state = thread->state;
+    uint32_t state = __atomic_load_n(&thread->state, __ATOMIC_ACQUIRE);
     bool queued = thread->on_runqueue;
     if (state == O0_THREAD_READY) {
         if (queued) {
@@ -675,7 +675,7 @@ void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
     }
     struct o0_thread *idle = &ap_idle[cpu];
     idle->kernel_stack_top = stack_top;
-    idle->state = O0_THREAD_RUNNING;
+    __atomic_store_n(&idle->state, O0_THREAD_RUNNING, __ATOMIC_RELEASE);
     idle->weight = WEIGHT_IDLE;
     idle->vruntime = 0;
     runqueues[cpu].current = idle;
