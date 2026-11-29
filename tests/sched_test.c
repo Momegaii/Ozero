@@ -178,6 +178,8 @@ static void reset_scheduler(void) {
         o0_cpu_local[i].cpu_index = i;
         o0_cpu_local[i].apic_id = i;
         o0_cpu_local[i].resched_pending = 0;
+        o0_cpu_local[i].lock_depth = 0;
+        memset(o0_cpu_local[i].held_locks, 0, sizeof(o0_cpu_local[i].held_locks));
         o0_cpu_local[i].current = 0;
     }
     o0_sched_init();
