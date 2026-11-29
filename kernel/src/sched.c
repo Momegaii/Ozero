@@ -98,6 +98,37 @@ static uint64_t calc_delta_vruntime(uint64_t delta_exec, uint32_t weight) {
     return (delta_exec * VRUNTIME_SCALE * 1024u) / weight;
 }
 
+static void append_ready_locked(struct o0_runqueue *rq,
+                                  struct o0_thread *thread) {
+    thread->next_ready = NULL;
+    if (rq->tail == NULL) {
+        rq->head = thread;
+        rq->tail = thread;
+    } else {
+        rq->tail->next_ready = thread;
+        rq->tail = thread;
+    }
+    thread->on_runqueue = true;
+    ++rq->count;
+    if (thread->vruntime < rq->min_vruntime) {
+        rq->min_vruntime = thread->vruntime;
+    }
+}
+
+static void notify_resched(uint32_t cpu) {
+    if (cpu >= O0_MAX_CPUS || cpu == cpu_index()) {
+        return;
+    }
+    struct o0_cpu_local *local = &o0_cpu_local[cpu];
+    if (__atomic_load_n(&local->online, __ATOMIC_ACQUIRE) == 0u) {
+        return;
+    }
+    __atomic_store_n(&local->resched_pending, 1u, __ATOMIC_RELEASE);
+    /* If delivery fails, leave the pending bit set. The target's next timer
+     * tick observes it and performs the reschedule. */
+    (void)o0_lapic_send_ipi(local->apic_id, O0_LAPIC_IPI_VECTOR);
+}
+
 static void init_idle(struct o0_thread *thread, uint32_t cpu) {
     *thread = (struct o0_thread){0};
     thread->id = cpu == 0u ? 0u : 0x80000000u + cpu;
@@ -196,39 +227,45 @@ void o0_sched_enqueue(struct o0_thread *thread) {
     if (thread == NULL) {
         return;
     }
-    uint32_t cpu = thread->cpu;
-    if (cpu >= O0_MAX_CPUS) {
-        cpu = 0u;
-    }
-    if (thread->user) {
-        struct o0_cpu_local *local = &o0_cpu_local[cpu];
-        if (__atomic_load_n(&local->tss_ready, __ATOMIC_ACQUIRE) == 0) {
+
+    /* CPU placement can change concurrently with a remote migration. Read it,
+     * lock that queue, then verify the placement before publishing membership. */
+    for (;;) {
+        uint32_t requested_cpu =
+            __atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE);
+        uint32_t cpu = requested_cpu < O0_MAX_CPUS ? requested_cpu : 0u;
+        if (thread->user &&
+            __atomic_load_n(&o0_cpu_local[cpu].tss_ready, __ATOMIC_ACQUIRE) == 0u) {
             cpu = 0u;
         }
+
+        struct o0_runqueue *rq = &runqueues[cpu];
+        o0_irq_state_t irq = o0_irq_save();
+        o0_spin_lock(&rq->lock);
+
+        if (__atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE) != requested_cpu) {
+            o0_spin_unlock(&rq->lock);
+            o0_irq_restore(irq);
+            continue;
+        }
+        if (thread->state != O0_THREAD_READY || thread->on_runqueue) {
+            o0_spin_unlock(&rq->lock);
+            o0_irq_restore(irq);
+            return;
+        }
+
+        __atomic_store_n(&thread->cpu, cpu, __ATOMIC_RELEASE);
+        thread->weight = thread_weight(thread);
+        if (thread->vruntime == 0u) {
+            thread->vruntime = rq->min_vruntime;
+        }
+        append_ready_locked(rq, thread);
+        o0_spin_unlock(&rq->lock);
+        o0_irq_restore(irq);
+
+        notify_resched(cpu);
+        return;
     }
-    thread->cpu = cpu;
-    thread->next_ready = NULL;
-    thread->weight = thread_weight(thread);
-    if (thread->vruntime == 0) {
-        /* New thread starts at the queue's min_vruntime for fairness. */
-        thread->vruntime = runqueues[cpu].min_vruntime;
-    }
-    struct o0_runqueue *rq = &runqueues[cpu];
-    o0_irq_state_t irq = o0_irq_save();
-    o0_spin_lock(&rq->lock);
-    if (rq->tail == NULL) {
-        rq->head = thread;
-        rq->tail = thread;
-    } else {
-        rq->tail->next_ready = thread;
-        rq->tail = thread;
-    }
-    ++rq->count;
-    if (thread->vruntime < rq->min_vruntime) {
-        rq->min_vruntime = thread->vruntime;
-    }
-    o0_spin_unlock(&rq->lock);
-    o0_irq_restore(irq);
 }
 
 /* Pick thread with smallest vruntime. Ties broken by priority, then FIFO. */
