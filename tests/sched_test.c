@@ -379,8 +379,10 @@ static void test_running_migration_handoff(void) {
            "source AP must switch away from migrated thread");
     ASSERT(remote->cpu == 0 && remote->on_runqueue,
            "remote thread must be queued on destination CPU0");
-    ASSERT(runqueue_valid(0) && runqueue_valid(1),
-           "runqueue invariant failed after running migration");
+    ASSERT(runqueue_valid(0),
+           "CPU0 runqueue invariant failed after running migration");
+    ASSERT(runqueue_valid(1),
+           "CPU1 runqueue invariant failed after running migration");
     ASSERT(thread_queue_occurrences(remote) == 1,
            "running migration must preserve unique queue membership");
     ASSERT(o0_sched_ready_count_cpu(0) == 1,
