@@ -376,13 +376,15 @@ static void test_running_migration_handoff(void) {
     ASSERT(o0_sched_current() == remote, "worker should start on CPU1");
 
     active_cpu = 0;
-    ASSERT(o0_sched_migrate(remote, 0) == O0_OK,
-           "remote running migration request failed");
+    ipi_result = O0_EIO;
+    ASSERT(o0_sched_migrate(remote, 0) == O0_EAGAIN,
+           "failed remote IPI should report deferred migration");
     ASSERT(o0_cpu_local[1].resched_pending == 1,
-           "source CPU must receive a reschedule request");
+           "source CPU must retain a timer fallback request");
 
     active_cpu = 1;
-    o0_sched_resched_ipi();
+    o0_sched_set_preemption(true);
+    o0_sched_tick();
     ASSERT(o0_sched_current() == &ap_idle[1],
            "source AP must switch away from migrated thread");
     ASSERT(remote->cpu == 0 && remote->on_runqueue,
@@ -513,6 +515,25 @@ static void test_remote_enqueue_ipi_fallback(void) {
     PASS();
 }
 
+static void test_blocked_thread_migration(void) {
+    TEST("blocked thread placement follows its next wakeup");
+    reset_scheduler();
+
+    struct o0_thread *blocked = make_thread("blocked", 0);
+    blocked->state = O0_THREAD_BLOCKED;
+    ASSERT(o0_sched_migrate(blocked, 2) == O0_OK,
+           "blocked thread migration failed");
+    ASSERT(blocked->cpu == 2 && !blocked->on_runqueue,
+           "blocked thread must move without entering a ready queue");
+
+    __atomic_store_n(&blocked->state, O0_THREAD_READY, __ATOMIC_RELEASE);
+    o0_sched_enqueue(blocked);
+    ASSERT(blocked->on_runqueue && o0_sched_ready_count_cpu(2) == 1,
+           "subsequent wakeup must enqueue on the migrated CPU");
+    ASSERT(runqueue_valid(2), "blocked wakeup created an invalid runqueue entry");
+    PASS();
+}
+
 static void test_load_balance_moves_ready_work(void) {
     TEST("load balancing moves ready work to idle CPU");
     reset_scheduler();
@@ -568,6 +589,7 @@ int main(void) {
     test_fifo_within_priority();
     test_blocking();
     test_per_cpu_migration();
+    test_blocked_thread_migration();
     test_load_balance_moves_ready_work();
     test_remote_enqueue_ipi_fallback();
     test_running_migration_handoff();
