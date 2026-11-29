@@ -186,6 +186,33 @@ static void reset_scheduler(void) {
     o0_sched_set_preemption(false);
 }
 
+static bool runqueue_valid(uint32_t cpu) {
+    if (cpu >= O0_MAX_CPUS) return false;
+    struct o0_runqueue *rq = &runqueues[cpu];
+    uint32_t count = 0;
+    struct o0_thread *last = NULL;
+    for (struct o0_thread *t = rq->head; t != NULL; t = t->next_ready) {
+        if (++count > O0_MAX_THREADS + O0_MAX_CPUS + 4u) return false;
+        if (!t->on_runqueue || t->cpu != cpu || t->state != O0_THREAD_READY) {
+            return false;
+        }
+        last = t;
+    }
+    return count == rq->count && last == rq->tail &&
+           ((rq->head == NULL) == (rq->tail == NULL));
+}
+
+static uint32_t thread_queue_occurrences(const struct o0_thread *thread) {
+    uint32_t found = 0;
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        for (struct o0_thread *t = runqueues[cpu].head; t != NULL;
+             t = t->next_ready) {
+            if (t == thread) ++found;
+        }
+    }
+    return found;
+}
+
 static void test_priority_selection(void) {
     TEST("priority selection");
     reset_scheduler();
@@ -293,6 +320,10 @@ static void test_per_cpu_migration(void) {
            "second ready migration failed");
     ASSERT(o0_sched_ready_count_cpu(0) == 0, "source queue should be empty");
     ASSERT(o0_sched_ready_count_cpu(1) == 2, "target queue should own both threads");
+    ASSERT(runqueue_valid(0) && runqueue_valid(1),
+           "runqueue links/count/state disagree after migration");
+    ASSERT(thread_queue_occurrences(a) == 1 && thread_queue_occurrences(b) == 1,
+           "migration must leave exactly one queue membership");
 
     /* Execute CPU1's queue independently; CPU0 must retain its own current. */
     struct o0_thread *cpu0_current = o0_sched_current();
@@ -344,6 +375,10 @@ static void test_running_migration_handoff(void) {
            "source AP must switch away from migrated thread");
     ASSERT(remote->cpu == 0 && remote->on_runqueue,
            "remote thread must be queued on destination CPU0");
+    ASSERT(runqueue_valid(0) && runqueue_valid(1),
+           "runqueue invariant failed after running migration");
+    ASSERT(thread_queue_occurrences(remote) == 1,
+           "running migration must preserve unique queue membership");
     ASSERT(o0_sched_ready_count_cpu(0) == 1,
            "destination queue must contain the migrated thread");
     active_cpu = 0;
@@ -364,6 +399,8 @@ static void test_remote_enqueue_ipi_fallback(void) {
     ASSERT(ipi_calls == 1, "remote enqueue must send one reschedule IPI");
     ASSERT(o0_cpu_local[1].resched_pending == 1,
            "failed IPI delivery must leave a timer-retry marker");
+    ASSERT(runqueue_valid(1) && thread_queue_occurrences(remote) == 1,
+           "remote enqueue violated queue membership invariants");
 
     /* Model an initialized AP idle context and verify the next local timer
      * services the pending bit even though the IPI transport failed. */
@@ -399,6 +436,8 @@ static void test_load_balance_moves_ready_work(void) {
            "source queue should retain two ready threads");
     ASSERT(a->cpu == 1 || b->cpu == 1 || c->cpu == 1,
            "migrated thread CPU ownership was not updated");
+    ASSERT(runqueue_valid(0) && runqueue_valid(1),
+           "runqueue invariant failed after balancing");
     PASS();
 }
 
