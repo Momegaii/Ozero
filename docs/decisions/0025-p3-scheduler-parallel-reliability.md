@@ -98,7 +98,8 @@ The scheduler host test now has a controllable CPU identity and online-CPU count
 - READY migration and periodic balancing now lock source/destination runqueues in ascending CPU order and transfer membership without an unqueued gap.
 - Remote queue publication requests a reschedule IPI. A rejected IPI leaves a pending bit for the target CPU's next timer tick.
 - Blocked-thread wakeup uses a single-winner atomic state transition; sleep deadlines are published atomically.
-- Host evidence: Actions run 46292967337 passed the isolated P3 suite under ASan/UBSan (8 scheduler tests; MPMC 200,000/200,000 exactly once). The kernel and ISO also compile with the lock-order checker enabled in this run.\n- Remaining gates: QEMU lock-order boot result, deterministic races for wake/migrate/steal, and QEMU SMP 1/2/4 acceptance. No live SMP correctness claim is made yet.
+- Host evidence: Actions run 46292967337 passed the isolated P3 suite under ASan/UBSan (8 scheduler tests; MPMC 200,000/200,000 exactly once). The kernel and ISO also compile with the lock-order checker enabled in this run.
+- Remaining gates: QEMU lock-order boot result, deterministic races for wake/migrate/steal, and QEMU SMP 1/2/4 acceptance. No live SMP correctness claim is made yet.
 
 ## Merge gates
 
