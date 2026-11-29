@@ -91,6 +91,15 @@ The first implementation slice replaces the prior shared `pc_ready[]` protocol, 
 
 The scheduler host test now has a controllable CPU identity and online-CPU count. It verifies per-CPU ready counts, ready-thread migration, CPU-local queue isolation, and the BSP's periodic one-thread balancing behavior. It remains a deterministic sequential scheduler model, not a true concurrent scheduler stress test; the QEMU SMP workload remains the acceptance test for live CPU interaction.
 
+## P3.1 implementation progress (not yet acceptance-tested)
+
+- Added explicit `on_runqueue` ownership, initialized with thread lifecycle state. Enqueue now verifies CPU placement under the target queue lock and suppresses duplicate publication.
+- Dequeue publishes `RUNNING` before releasing the runqueue lock, closing the READY-but-already-selected migration window.
+- READY migration and periodic balancing now lock source/destination runqueues in ascending CPU order and transfer membership without an unqueued gap.
+- Remote queue publication requests a reschedule IPI. A rejected IPI leaves a pending bit for the target CPU's next timer tick.
+- Blocked-thread wakeup uses a single-winner atomic state transition; sleep deadlines are published atomically.
+- Remaining gates: run the newest host sanitizer build, add deterministic races for wake/migrate/steal, validate lock-order checking, and run QEMU SMP 1/2/4. No live SMP correctness claim is made yet.
+
 ## Merge gates
 
 - P0 CI build/test failures are repaired first or independently tracked; P3 work remains on its own branch.
