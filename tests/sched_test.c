@@ -458,6 +458,10 @@ static void test_concurrent_queue_ownership(void) {
     for (uint32_t i = 0; i < P3_MIGRATORS; ++i) pthread_join(migrators[i], NULL);
     pthread_join(balancer, NULL);
 
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        ASSERT(o0_cpu_local[cpu].lock_depth == 0,
+               "runqueue locks leaked from a simulated CPU lock stack");
+    }
     ASSERT(p3_migration_failures == 0,
            "concurrent migration returned an unexpected status");
     uint32_t total = 0;
