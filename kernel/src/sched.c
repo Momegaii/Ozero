@@ -445,13 +445,14 @@ void o0_sched_block(uint32_t reason) {
 
 static void load_balance(void) {
     uint32_t online = o0_cpu_local_online_count();
-    if (online <= 1) return;
+    if (online <= 1u) return;
 
-    /* Find busiest and least busy CPUs. */
-    uint32_t busiest = 0, least = 0;
-    uint32_t max_count = 0, min_count = UINT32_MAX;
+    uint32_t busiest = 0u, least = 0u;
+    uint32_t max_count = 0u, min_count = UINT32_MAX;
     for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
-        if (__atomic_load_n(&o0_cpu_local[cpu].online, __ATOMIC_ACQUIRE) == 0) continue;
+        if (__atomic_load_n(&o0_cpu_local[cpu].online, __ATOMIC_ACQUIRE) == 0u) {
+            continue;
+        }
         uint32_t count = o0_sched_ready_count_cpu(cpu);
         if (count > max_count) {
             max_count = count;
@@ -462,32 +463,48 @@ static void load_balance(void) {
             least = cpu;
         }
     }
+    if (busiest == least || max_count <= min_count + 1u) return;
 
-    /* Only balance if imbalance exceeds threshold. */
-    if (max_count <= min_count + 1) return;
-
-    /* Steal one thread from busiest to least busy. */
+    /* Lock both queues in CPU-index order. The READY->READY transfer is one
+     * ownership transaction: no enqueue or selector can observe the thread
+     * detached between the source and destination queues. */
+    uint32_t first = busiest < least ? busiest : least;
+    uint32_t second = busiest < least ? least : busiest;
     o0_irq_state_t irq = o0_irq_save();
-    o0_spin_lock(&runqueues[busiest].lock);
-    struct o0_thread *victim = runqueues[busiest].head;
-    if (victim != NULL && victim->state == O0_THREAD_READY) {
-        /* Prefer stealing a kernel thread; user threads may have affinity. */
-        struct o0_thread *t = victim;
-        while (t != NULL && t->user) {
-            t = t->next_ready;
+    o0_spin_lock(&runqueues[first].lock);
+    o0_spin_lock(&runqueues[second].lock);
+
+    struct o0_runqueue *src = &runqueues[busiest];
+    struct o0_runqueue *dst = &runqueues[least];
+    struct o0_thread *victim = NULL;
+    if (src->count > dst->count + 1u) {
+        for (struct o0_thread *t = src->head; t != NULL; t = t->next_ready) {
+            if (!t->user) {
+                victim = t;
+                break;
+            }
+            if (victim == NULL) victim = t;
         }
-        if (t != NULL) victim = t;
-
-        remove_ready_locked(busiest, victim);
-        victim->cpu = least;
-        o0_spin_unlock(&runqueues[busiest].lock);
-        o0_irq_restore(irq);
-
-        o0_sched_enqueue(victim);
-    } else {
-        o0_spin_unlock(&runqueues[busiest].lock);
-        o0_irq_restore(irq);
     }
+
+    if (victim != NULL &&
+        (!victim->user ||
+         __atomic_load_n(&o0_cpu_local[least].tss_ready, __ATOMIC_ACQUIRE) != 0u)) {
+        remove_ready_locked(busiest, victim);
+        __atomic_store_n(&victim->cpu, least, __ATOMIC_RELEASE);
+        if (victim->vruntime < dst->min_vruntime) {
+            victim->vruntime = dst->min_vruntime;
+        }
+        append_ready_locked(dst, victim);
+    } else {
+        victim = NULL;
+    }
+
+    o0_spin_unlock(&runqueues[second].lock);
+    o0_spin_unlock(&runqueues[first].lock);
+    o0_irq_restore(irq);
+
+    if (victim != NULL) notify_resched(least);
 }
 
 /* Called from a timer interrupt on the CPU that owns the tick. Never enables
@@ -543,37 +560,86 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
         return O0_EINVAL;
     }
     if (target_cpu >= o0_cpu_count() ||
-        __atomic_load_n(&o0_cpu_local[target_cpu].online, __ATOMIC_ACQUIRE) == 0) {
+        __atomic_load_n(&o0_cpu_local[target_cpu].online, __ATOMIC_ACQUIRE) == 0u) {
         return O0_EINVAL;
     }
     if (thread->user &&
-        __atomic_load_n(&o0_cpu_local[target_cpu].tss_ready, __ATOMIC_ACQUIRE) == 0) {
+        __atomic_load_n(&o0_cpu_local[target_cpu].tss_ready, __ATOMIC_ACQUIRE) == 0u) {
         return O0_ENOTSUP;
     }
 
     o0_irq_state_t irq = o0_irq_save();
-    uint32_t old_cpu = thread->cpu;
+    uint32_t old_cpu = __atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE);
     if (old_cpu >= O0_MAX_CPUS) {
         o0_irq_restore(irq);
         return O0_EINVAL;
     }
+    if (old_cpu == target_cpu) {
+        o0_irq_restore(irq);
+        return O0_OK;
+    }
+
     if (thread->state == O0_THREAD_READY) {
-        if (old_cpu != target_cpu) {
-            remove_ready(old_cpu, thread);
-            thread->cpu = target_cpu;
-            thread->vruntime = runqueues[target_cpu].min_vruntime;
-            o0_sched_enqueue(thread);
+        uint32_t first = old_cpu < target_cpu ? old_cpu : target_cpu;
+        uint32_t second = old_cpu < target_cpu ? target_cpu : old_cpu;
+        o0_spin_lock(&runqueues[first].lock);
+        o0_spin_lock(&runqueues[second].lock);
+
+        if (__atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE) != old_cpu) {
+            o0_spin_unlock(&runqueues[second].lock);
+            o0_spin_unlock(&runqueues[first].lock);
+            o0_irq_restore(irq);
+            return O0_EAGAIN;
         }
-    } else if (thread->state == O0_THREAD_RUNNING) {
-        thread->cpu = target_cpu;
+
+        if (thread->state == O0_THREAD_READY) {
+            bool queued = thread->on_runqueue;
+            if (queued) {
+                remove_ready_locked(old_cpu, thread);
+            }
+            __atomic_store_n(&thread->cpu, target_cpu, __ATOMIC_RELEASE);
+            if (queued) {
+                struct o0_runqueue *dst = &runqueues[target_cpu];
+                if (thread->vruntime < dst->min_vruntime) {
+                    thread->vruntime = dst->min_vruntime;
+                }
+                append_ready_locked(dst, thread);
+            }
+
+            o0_spin_unlock(&runqueues[second].lock);
+            o0_spin_unlock(&runqueues[first].lock);
+            o0_irq_restore(irq);
+            if (queued) notify_resched(target_cpu);
+            return O0_OK;
+        }
+
+        /* The source CPU selected it before we acquired both queue locks.
+         * Drop the pair and use the RUNNING handoff below. */
+        o0_spin_unlock(&runqueues[second].lock);
+        o0_spin_unlock(&runqueues[first].lock);
+    }
+
+    if (thread->state == O0_THREAD_RUNNING) {
+        old_cpu = __atomic_load_n(&thread->cpu, __ATOMIC_ACQUIRE);
+        if (old_cpu >= O0_MAX_CPUS) {
+            o0_irq_restore(irq);
+            return O0_EINVAL;
+        }
+        if (old_cpu == target_cpu) {
+            o0_irq_restore(irq);
+            return O0_OK;
+        }
+
+        __atomic_store_n(&thread->cpu, target_cpu, __ATOMIC_RELEASE);
         if (old_cpu == cpu_index()) {
             o0_irq_restore(irq);
             o0_sched_yield();
             return O0_OK;
         }
+
         struct o0_cpu_local *remote = &o0_cpu_local[old_cpu];
-        if (remote->online == 0u) {
-            thread->cpu = old_cpu;
+        if (__atomic_load_n(&remote->online, __ATOMIC_ACQUIRE) == 0u) {
+            __atomic_store_n(&thread->cpu, old_cpu, __ATOMIC_RELEASE);
             o0_irq_restore(irq);
             return O0_EINVAL;
         }
@@ -581,16 +647,16 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
         o0_status st = o0_lapic_send_ipi(remote->apic_id, O0_LAPIC_IPI_VECTOR);
         if (st != O0_OK) {
             __atomic_store_n(&remote->resched_pending, 0u, __ATOMIC_RELEASE);
-            thread->cpu = old_cpu;
+            __atomic_store_n(&thread->cpu, old_cpu, __ATOMIC_RELEASE);
             o0_irq_restore(irq);
             return st;
         }
-    } else {
         o0_irq_restore(irq);
-        return O0_EINVAL;
+        return O0_OK;
     }
+
     o0_irq_restore(irq);
-    return O0_OK;
+    return O0_EINVAL;
 }
 
 void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
