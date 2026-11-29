@@ -613,9 +613,9 @@ void o0_thread_sleep_ns(uint64_t ns) {
         o0_irq_restore(irq);
         return;
     }
-    me->wake_tick = o0_sched_ticks() + ticks;
+    __atomic_store_n(&me->wake_tick, o0_sched_ticks() + ticks, __ATOMIC_RELEASE);
     o0_sched_block(O0_BLOCK_SLEEP);
-    me->wake_tick = 0;
+    __atomic_store_n(&me->wake_tick, 0u, __ATOMIC_RELEASE);
     o0_irq_restore(irq);
 }
 
