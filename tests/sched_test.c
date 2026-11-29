@@ -49,15 +49,17 @@ void o0_arch_set_rsp0(uint64_t rsp0) {
 
 struct o0_cpu_local o0_cpu_local[O0_MAX_CPUS];
 
-static uint32_t active_cpu;\nstatic uint32_t online_cpu_count;\nuint32_t o0_cpu_index(void) { return active_cpu; }
+static uint32_t active_cpu;
+static uint32_t online_cpu_count;
+uint32_t o0_cpu_index(void) { return active_cpu; }
 uint32_t o0_cpu_count(void) { return O0_MAX_CPUS; }
 o0_status o0_lapic_send_ipi(uint32_t apic_id, uint32_t vector) {
     (void)apic_id;
     (void)vector;
     return O0_OK;
 }
-struct o0_cpu_local *o0_cpu_local_current(void) { return &o0_cpu_local[0]; }
-uint32_t o0_cpu_local_online_count(void) { return 1; }
+struct o0_cpu_local *o0_cpu_local_current(void) { return &o0_cpu_local[active_cpu]; }
+uint32_t o0_cpu_local_online_count(void) { return online_cpu_count; }
 
 void o0_spin_init(o0_spinlock_t *lock) {
     lock->locked = 0;
@@ -162,6 +164,8 @@ static struct o0_thread *make_thread(const char *name, int32_t priority) {
 
 static void reset_scheduler(void) {
     pool_used = 0;
+    active_cpu = 0;
+    online_cpu_count = O0_MAX_CPUS;
     switches = 0;
     idle_calls = 0;
     thread_tick_calls = 0;
