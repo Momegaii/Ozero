@@ -350,6 +350,10 @@ static void test_running_migration_handoff(void) {
            "source CPU must switch away from migrated thread");
     ASSERT(local->cpu == 1 && local->on_runqueue,
            "local migration must publish thread on target queue");
+    ASSERT(runqueue_valid(0) && runqueue_valid(1),
+           "local migration left a running thread on a ready queue");
+    ASSERT(thread_queue_occurrences(local) == 1,
+           "local migration must preserve unique queue membership");
 
     /* Remote migration: simulate the target CPU receiving the reschedule IPI
      * and relinquishing its running thread to CPU0. */
