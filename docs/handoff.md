@@ -71,6 +71,36 @@ real-hardware testing. The software renderer remains the default path. No GPU ha
 is made; engine reset stays refused and the engine stays quarantined until a verified reset
 sequence exists.
 
+## P0 — restore a green `main` (in progress, 2026-12-09)
+
+- **PR #18 diagnosis:** head `bceccbd`, based on `869b66f`, three commits. The
+  diff is tracing only: 30 added lines of serial output in `syscall.c` around
+  `handle_info`. It fixes nothing and does not include the boot regression it
+  was chasing. `main` is already past its base; recommend closing it.
+- **Fixes on `main`:** `abbd9d9` (remove the recursive per-CPU PMM cache that
+  hung every boot right after `kernel heap ready`), `6b7cbfa` (handle test
+  accepts memory-object sharing, ADR 0024), `9b062e9` (a lazy page counts as
+  occupied, so a double map returns `O0_EEXIST`), `667d910` (handle and stress
+  locks mask interrupts; per-CPU release/acquire slots replace the unbounded
+  ring), `f710db4` (class-0 PMM spinlock, so two CPUs cannot hand out the same
+  frame), `24f81cb` (a joiner keeps its claim until it takes the status, so a
+  detached thread is not reaped under it).
+- **Host evidence on `24f81cb`:** `make kernel` exit 0, `make test` exit 0,
+  `make test-sanitize` exit 0 (no ASan/UBSan report).
+- **CI on `24f81cb`:** run 48259276637, 13/18 jobs success. Green: 10 of 12
+  boot cells, `storage (ahci, smp=2)`, `host-sanitizers` and `publish-evidence`.
+  Failed: `boot (bios, qemu64, smp=2)`, `boot (bios, Haswell-v1, smp=2)`,
+  `storage (virtio, smp=2)`, `storage (nvme, smp=2)` and `lock-order-boot`.
+  `publish-evidence` pushed the serial logs to `ci-evidence`.
+- **What the logs show:** the handle negative test now reaches status 0 and
+  the lock-order panic is gone. The remaining failures all stop right after
+  `OZERO: smp concurrency stress start online=2` with a fatal kernel page fault
+  (`rip=0x0`, `cs=0x8`) or a write to a kernel text address. That is the SMP
+  stress test added in `869b66f`; it has never been green. No storage driver
+  marker is reached in the two failing storage cells.
+- **Not claimed:** no cell above is called verified beyond the job
+  conclusions and the serial logs named here.
+
 ## Open items
 
 - Physical-hardware validation for all stages (never run, never claimed).
