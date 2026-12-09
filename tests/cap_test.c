@@ -114,9 +114,13 @@ void o0_thread_wake_result(struct o0_thread *thread, int64_t status) {
     (void)status;
 }
 
-/* ---------- Host stubs for spinlocks used by handle.c ---------- */
+/* ---------- Host stubs for spinlocks and IRQ masking used by handle.c ---------- */
 
+#include "ozero/irq.h"
 #include "ozero/sync.h"
+
+o0_irq_state_t o0_irq_save(void) { return 0; }
+void o0_irq_restore(o0_irq_state_t state) { (void)state; }
 
 void o0_spin_init(o0_spinlock_t *lock) {
     if (lock != NULL) {
