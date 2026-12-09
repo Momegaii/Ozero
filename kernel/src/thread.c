@@ -515,7 +515,10 @@ O0_NORETURN void o0_thread_exit(int status) {
 
         struct o0_thread *waiter = me->join_waiter;
         if (waiter != NULL) {
-            me->join_waiter = NULL;
+            /* Keep join_waiter set until the joiner has the exit status and
+             * marks the thread joined. o0_thread_reap_detached() skips any
+             * thread with a joiner, so the slot cannot be freed and reused
+             * under the joiner. */
             make_ready(waiter);
         }
     }
@@ -552,10 +555,15 @@ o0_status o0_thread_join(o0_thread_t *thread, int *status) {
         o0_irq_restore(irq);
     }
 
+    /* Publish `joined` before releasing the joiner, so the reaper cannot free
+     * the thread between the two when it is also detached. */
+    o0_irq_state_t irq = o0_irq_save();
     if (status != NULL) {
         *status = thread->exit_status;
     }
     thread->joined = true;
+    thread->join_waiter = NULL;
+    o0_irq_restore(irq);
     o0_thread_free_resources(thread);
     o0_thread_release_slot(thread);
     return O0_OK;
