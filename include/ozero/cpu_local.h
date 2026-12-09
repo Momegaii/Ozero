@@ -40,11 +40,6 @@ struct o0_cpu_local {
     void *held_locks[8];             /* offset 96 */
     uint32_t tss_ready;              /* offset 160 : per-CPU TSS/IST installed and ltr done */
     uint32_t tss_ready_pad;          /* offset 164 : padding for 8-byte alignment */
-
-    /* Per-CPU PMM page cache (order-0 pages). */
-    uint64_t pmm_cache_pages[32];    /* offset 168 : physical page frames */
-    uint32_t pmm_cache_count;        /* offset 424 : number of cached pages */
-    uint32_t pmm_cache_reserved;     /* offset 428 : padding for alignment */
 };
 
 #define O0_CPU_LOCAL_OFFSET_SELF 0u
@@ -54,9 +49,6 @@ struct o0_cpu_local {
 #define O0_CPU_LOCAL_OFFSET_USERCOPY_FIXUP 32u
 #define O0_CPU_LOCAL_OFFSET_USERCOPY_EXPECTED 40u
 #define O0_CPU_LOCAL_OFFSET_TSS_READY 160u
-#define O0_CPU_LOCAL_OFFSET_PMM_CACHE_PAGES 168u
-#define O0_CPU_LOCAL_OFFSET_PMM_CACHE_COUNT 424u
-#define O0_CPU_LOCAL_OFFSET_PMM_CACHE_RESERVED 428u
 
 extern struct o0_cpu_local o0_cpu_local[O0_MAX_CPUS];
 
