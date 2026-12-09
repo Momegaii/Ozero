@@ -837,6 +837,51 @@ o0_status o0_as_query(o0_as_t *as, o0_vaddr_t vaddr, uint32_t *out_flags,
     return O0_OK;
 }
 
+/* True when a leaf entry already exists at vaddr. A lazy borrowed mapping is
+ * not-present, so o0_as_query() reports it as free; the software borrowed bit
+ * still marks the page as occupied and a second map must return O0_EEXIST. */
+static bool as_page_occupied(o0_as_t *as, o0_vaddr_t vaddr) {
+    if (as == NULL) {
+        return false;
+    }
+    uint64_t *table = table_ptr(as->pml4_phys);
+    if (table == NULL) {
+        return false;
+    }
+    uint64_t entry = table[O0_PML4_INDEX(vaddr)];
+    if ((entry & O0_ENTRY_PRESENT) == 0) {
+        return false;
+    }
+    table = table_ptr(entry & O0_ADDR_MASK);
+    if (table == NULL) {
+        return false;
+    }
+    entry = table[O0_PDPT_INDEX(vaddr)];
+    if ((entry & O0_ENTRY_PRESENT) == 0) {
+        return false;
+    }
+    if ((entry & O0_ENTRY_HUGE) != 0) {
+        return true;
+    }
+    table = table_ptr(entry & O0_ADDR_MASK);
+    if (table == NULL) {
+        return false;
+    }
+    entry = table[O0_PD_INDEX(vaddr)];
+    if ((entry & O0_ENTRY_PRESENT) == 0) {
+        return false;
+    }
+    if ((entry & O0_ENTRY_HUGE) != 0) {
+        return true;
+    }
+    table = table_ptr(entry & O0_ADDR_MASK);
+    if (table == NULL) {
+        return false;
+    }
+    entry = table[O0_PT_INDEX(vaddr)];
+    return (entry & (O0_ENTRY_PRESENT | O0_ENTRY_SW_BORROWED)) != 0;
+}
+
 o0_status o0_as_map(o0_as_t *as, o0_vaddr_t vaddr, o0_paddr_t paddr, size_t len,
                     uint32_t flags) {
     if (as == NULL || len == 0) {
@@ -866,8 +911,7 @@ o0_status o0_as_map(o0_as_t *as, o0_vaddr_t vaddr, o0_paddr_t paddr, size_t len,
     size_t mapped = 0;
     for (size_t i = 0; i < pages; ++i) {
         uint64_t page_vaddr = vaddr + (i << O0_PAGE_SHIFT);
-        uint32_t existing = 0;
-        if (o0_as_query(as, page_vaddr, &existing, NULL) == O0_OK) {
+        if (as_page_occupied(as, page_vaddr)) {
             o0_status fail = O0_EEXIST;
             for (size_t j = 0; j < mapped; ++j) {
                 o0_as_unmap(as, vaddr + (j << O0_PAGE_SHIFT), O0_PAGE_SIZE);
