@@ -16,6 +16,7 @@
 
 #include "ozero/boot.h"
 #include "ozero/irq.h"
+#include "ozero/sync.h"
 #include "ozero/mm.h"
 #include "ozero/status.h"
 #include "ozero/types.h"
@@ -43,6 +44,22 @@ static uint8_t *bitmap;
 static uint64_t total_pages;   /* total usable pages tracked */
 static uint64_t free_pages;    /* currently free tracked pages */
 static bool initialised;
+
+/* The bitmap is shared by every CPU. Masking interrupts protects only the
+ * local CPU, so a class-0 (unordered, IRQ-safe) spinlock serialises the scan
+ * and the update across CPUs as well. */
+static o0_spinlock_t pmm_lock;
+
+static o0_irq_state_t pmm_lock_acquire(void) {
+    o0_irq_state_t irq = o0_irq_save();
+    o0_spin_lock(&pmm_lock);
+    return irq;
+}
+
+static void pmm_lock_release(o0_irq_state_t irq) {
+    o0_spin_unlock(&pmm_lock);
+    o0_irq_restore(irq);
+}
 
 static inline bool test_bit(uint64_t bit) {
     return (bitmap[bit >> 3] >> (bit & 7u)) & 1u;
@@ -133,6 +150,7 @@ o0_status o0_pmm_init(const struct o0_boot_info *bi) {
     if (initialised) {
         return O0_EBUSY;
     }
+    o0_spin_init_ordered(&pmm_lock, 0u);
 
     o0_status st = pmm_scan_regions(bi);
     if (st != O0_OK) {
@@ -232,11 +250,11 @@ O0_NODISCARD o0_paddr_t o0_pmm_alloc_pages(uint32_t order) {
 
     /* The bitmap is shared with interrupt context (slab growth from a woken
      * thread), so the scan and the update must be atomic. */
-    o0_irq_state_t irq = o0_irq_save();
+    o0_irq_state_t irq = pmm_lock_acquire();
 
     uint64_t need = UINT64_C(1) << order;
     if (need > free_pages) {
-        o0_irq_restore(irq);
+        pmm_lock_release(irq);
         return 0;
     }
 
@@ -263,12 +281,12 @@ O0_NODISCARD o0_paddr_t o0_pmm_alloc_pages(uint32_t order) {
                 set_bit(m);
             }
             free_pages -= need;
-            o0_irq_restore(irq);
+            pmm_lock_release(irq);
             return phys;
         }
     }
 
-    o0_irq_restore(irq);
+    pmm_lock_release(irq);
     return 0;
 }
 
@@ -283,12 +301,12 @@ void o0_pmm_free_pages(o0_paddr_t base, uint32_t order) {
     if (order > 63) {
         return;
     }
-    o0_irq_state_t irq = o0_irq_save();
+    o0_irq_state_t irq = pmm_lock_acquire();
     uint64_t need = UINT64_C(1) << order;
     uint64_t first = paddr_to_bit(base);
 
     if (first == (uint64_t)-1) {
-        o0_irq_restore(irq);
+        pmm_lock_release(irq);
         return;
     }
 
@@ -305,14 +323,14 @@ void o0_pmm_free_pages(o0_paddr_t base, uint32_t order) {
     }
     if (!found_region || need > region_end - first ||
         need > total_pages - first) {
-        o0_irq_restore(irq);
+        pmm_lock_release(irq);
         return;
     }
 
     for (uint64_t m = first; m < first + need; ++m) {
         if (!test_bit(m)) {
             /* Not allocated; abort to avoid corrupting free bits. */
-            o0_irq_restore(irq);
+            pmm_lock_release(irq);
             return;
         }
     }
@@ -355,7 +373,7 @@ void o0_pmm_free_pages(o0_paddr_t base, uint32_t order) {
         block = block < buddy ? block : buddy;
         ++order_now;
     }
-    o0_irq_restore(irq);
+    pmm_lock_release(irq);
 }
 
 uint64_t o0_pmm_free_bytes(void) {
@@ -372,7 +390,7 @@ uint64_t o0_pmm_release_bootloader_memory(void) {
     if (!initialised) {
         return 0;
     }
-    o0_irq_state_t irq = o0_irq_save();
+    o0_irq_state_t irq = pmm_lock_acquire();
     uint64_t released = 0;
     for (uint64_t r = 0; r < region_count; ++r) {
         if (!regions[r].reclaimable || regions[r].reclaimed) {
@@ -388,6 +406,6 @@ uint64_t o0_pmm_release_bootloader_memory(void) {
         regions[r].reclaimed = true;
         released += regions[r].length;
     }
-    o0_irq_restore(irq);
+    pmm_lock_release(irq);
     return released;
 }

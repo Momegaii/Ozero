@@ -24,10 +24,21 @@
 #include "ozero/irq.h"
 #include "ozero/mm.h"
 #include "ozero/status.h"
+#include "ozero/sync.h"
 #include "ozero/types.h"
 
 o0_irq_state_t o0_irq_save(void) { return 0; }
 void o0_irq_restore(o0_irq_state_t state) { (void)state; }
+
+/* Host stubs for the class-0 PMM spinlock (sync.c is kernel-only). */
+void o0_spin_init_ordered(o0_spinlock_t *lock, uint32_t order) {
+    lock->locked = 0;
+    lock->reserved = 0;
+    lock->order = order;
+    lock->debug_owner = 0;
+}
+void o0_spin_lock(o0_spinlock_t *lock) { (void)lock; }
+void o0_spin_unlock(o0_spinlock_t *lock) { (void)lock; }
 
 #include "../kernel/src/pmm.c"
 
