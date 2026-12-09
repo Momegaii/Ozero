@@ -56,6 +56,10 @@ struct o0_runqueue {
     uint32_t count;
     struct o0_thread *current;
     uint64_t min_vruntime; /* Minimum vruntime in this queue */
+    /* A thread moved off this CPU while it was running. The idle context on
+     * this CPU publishes it after the switch, so the target CPU can never pick
+     * a thread whose stack is still in use here. */
+    struct o0_thread *handoff;
 };
 
 static struct o0_thread boot_thread;
@@ -128,6 +132,7 @@ void o0_sched_init(void) {
         runqueues[cpu].count = 0;
         runqueues[cpu].current = NULL;
         runqueues[cpu].min_vruntime = 0;
+        runqueues[cpu].handoff = NULL;
         init_idle(cpu == 0u ? &boot_thread : &ap_idle[cpu], cpu);
     }
     runqueues[0].current = &boot_thread;
@@ -313,6 +318,32 @@ static struct o0_thread *idle_for(uint32_t cpu) {
     return cpu == 0u ? &boot_thread : &ap_idle[cpu];
 }
 
+/* Publishes a thread that was migrated off this CPU. Runs from this CPU's idle
+ * context (or from a later scheduler pass), never from the thread itself, so
+ * the thread is guaranteed to have left its stack here. */
+static void o0_sched_publish_handoff(uint32_t cpu) {
+    if (cpu >= O0_MAX_CPUS) {
+        return;
+    }
+    struct o0_thread *thread = runqueues[cpu].handoff;
+    if (thread == NULL) {
+        return;
+    }
+    runqueues[cpu].handoff = NULL;
+    if (thread->state != O0_THREAD_READY) {
+        return;
+    }
+    uint32_t target = thread->cpu;
+    o0_sched_enqueue(thread);
+    if (target < O0_MAX_CPUS && target != cpu &&
+        __atomic_load_n(&o0_cpu_local[target].online, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&o0_cpu_local[target].resched_pending, 1u,
+                         __ATOMIC_RELEASE);
+        (void)o0_lapic_send_ipi(o0_cpu_local[target].apic_id,
+                                O0_LAPIC_IPI_VECTOR);
+    }
+}
+
 static void switch_to(struct o0_thread *next) {
     uint32_t cpu = cpu_index();
     struct o0_runqueue *rq = &runqueues[cpu];
@@ -348,9 +379,21 @@ void o0_sched_yield(void) {
     struct o0_thread *me = runqueues[cpu].current;
 
     if (me != NULL && me->cpu != cpu && me->state == O0_THREAD_RUNNING) {
+        struct o0_thread *idle = idle_for(cpu);
+        if (idle == me) {
+            /* An idle thread has no second context: it cannot hand itself to
+             * another CPU. Keep it here. */
+            me->cpu = cpu;
+            o0_irq_restore(irq);
+            return;
+        }
+        /* Do not enqueue while this CPU still executes the thread. Publish it
+         * from the idle context after the switch instead; otherwise the target
+         * CPU can run the same stack from two CPUs. */
         me->state = O0_THREAD_READY;
-        o0_sched_enqueue(me);
-        switch_to(idle_for(cpu));
+        o0_sched_publish_handoff(cpu);
+        runqueues[cpu].handoff = me;
+        switch_to(idle);
         o0_irq_restore(irq);
         return;
     }
@@ -399,6 +442,23 @@ void o0_sched_block(uint32_t reason) {
 
     switch_to(next);
     o0_irq_restore(irq);
+}
+
+/* Removes a thread from every ready queue and handoff slot before its stack is
+ * freed, so a stale queue entry can never be scheduled. */
+void o0_sched_forget(struct o0_thread *thread) {
+    if (thread == NULL) {
+        return;
+    }
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        if (runqueues[cpu].handoff == thread) {
+            runqueues[cpu].handoff = NULL;
+        }
+    }
+    uint32_t cpu = thread->cpu;
+    if (cpu < O0_MAX_CPUS) {
+        remove_ready(cpu, thread);
+    }
 }
 
 static void load_balance(void) {
@@ -569,6 +629,7 @@ void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
     __asm__ volatile ("sti" : : : "memory");
 
     for (;;) {
+        o0_sched_publish_handoff(cpu);
         o0_thread_reap_detached();
         struct o0_thread *next = take_next(cpu);
         if (next == NULL) {
@@ -586,6 +647,7 @@ O0_NORETURN void o0_sched_start(void) {
     __asm__ volatile ("sti" : : : "memory");
 
     for (;;) {
+        o0_sched_publish_handoff(0u);
         struct o0_thread *next = take_next(0u);
         if (next == NULL) {
             o0_cpu_idle();

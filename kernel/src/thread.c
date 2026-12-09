@@ -423,6 +423,9 @@ void o0_thread_free_resources(struct o0_thread *thread) {
     if (thread == NULL) {
         return;
     }
+    /* The stack is about to go back to the PMM; make sure no run queue still
+     * holds the thread. */
+    o0_sched_forget(thread);
     struct o0_process *proc = thread->proc;
     struct o0_budget *budget = proc != NULL ? proc->budget : o0_budget_root();
     if (thread->kstack_base != 0) {

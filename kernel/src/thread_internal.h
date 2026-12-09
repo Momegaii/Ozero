@@ -143,5 +143,8 @@ void o0_sched_note_resume(struct o0_thread *thread);
 void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top);
 o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu);
 void o0_sched_resched_ipi(void);
+/* Unlinks a thread from every ready queue and handoff slot. Called before the
+ * thread's stack is freed. */
+void o0_sched_forget(struct o0_thread *thread);
 
 #endif /* O0_THREAD_INTERNAL_H */
