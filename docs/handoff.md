@@ -98,6 +98,13 @@ sequence exists.
   (`rip=0x0`, `cs=0x8`) or a write to a kernel text address. That is the SMP
   stress test added in `869b66f`; it has never been green. No storage driver
   marker is reached in the two failing storage cells.
+- **Attempt on `5520d4f` (reverted at `e2086c8`):** deferred the migrate
+  handoff until after the old CPU left the thread, and unlinked freed threads
+  from run queues. CI run 48310460664 fell to 11/18: the fatal fault moved
+  into the wave3 churn/IPC phase, where both CPUs fault at `rip=0`/`rip=1`,
+  and `lock-order-boot` and `storage (ahci, smp=2)` regressed. The change was
+  reverted; it did not fix the stress fault, and the root cause is still
+  unknown.
 - **Not claimed:** no cell above is called verified beyond the job
   conclusions and the serial logs named here.
 
