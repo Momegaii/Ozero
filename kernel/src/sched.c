@@ -49,6 +49,16 @@ static const uint32_t nice_to_weight[40] = {
 
 extern void x86_64_context_switch(uint64_t *save_rsp, uint64_t new_rsp);
 
+/* Threads that left this CPU but cannot be put in a run queue yet.
+ *
+ * A thread that calls the switch is still executing until the context switch
+ * completes, so putting it in a queue there would let another CPU pick it and
+ * run the same stack twice. Instead the CPU records it here and the thread
+ * that starts on this CPU publishes it. The recording CPU is the only CPU that
+ * pushes or pops, so a small counter ring is enough; the push happens with
+ * interrupts disabled and the pop masks interrupts. */
+#define O0_DEFERRED_MAX 4u
+
 struct o0_runqueue {
     o0_spinlock_t lock;
     struct o0_thread *head;
@@ -56,6 +66,9 @@ struct o0_runqueue {
     uint32_t count;
     struct o0_thread *current;
     uint64_t min_vruntime; /* Minimum vruntime in this queue */
+    struct o0_thread *deferred[O0_DEFERRED_MAX];
+    uint32_t deferred_head;
+    uint32_t deferred_tail;
 };
 
 static struct o0_thread boot_thread;
@@ -128,6 +141,11 @@ void o0_sched_init(void) {
         runqueues[cpu].count = 0;
         runqueues[cpu].current = NULL;
         runqueues[cpu].min_vruntime = 0;
+        for (uint32_t i = 0; i < O0_DEFERRED_MAX; ++i) {
+            runqueues[cpu].deferred[i] = NULL;
+        }
+        runqueues[cpu].deferred_head = 0;
+        runqueues[cpu].deferred_tail = 0;
         init_idle(cpu == 0u ? &boot_thread : &ap_idle[cpu], cpu);
     }
     runqueues[0].current = &boot_thread;
@@ -313,6 +331,46 @@ static struct o0_thread *idle_for(uint32_t cpu) {
     return cpu == 0u ? &boot_thread : &ap_idle[cpu];
 }
 
+/* Record a thread that has stopped running on this CPU. Its state must already
+ * be READY (it will be queued) or EXITED (it will only be marked off-CPU). */
+static void retire(uint32_t cpu, struct o0_thread *thread) {
+    if (thread == NULL) {
+        return;
+    }
+    struct o0_runqueue *rq = &runqueues[cpu];
+    uint32_t head = rq->deferred_head;
+    if (head - rq->deferred_tail >= O0_DEFERRED_MAX) {
+        return; /* cannot happen: every push is followed by a publish */
+    }
+    rq->deferred[head % O0_DEFERRED_MAX] = thread;
+    __atomic_store_n(&rq->deferred_head, head + 1u, __ATOMIC_RELEASE);
+}
+
+/* Publish every thread this CPU retired. Called by the thread that is running
+ * here now, so the retired threads have definitely left their stacks. */
+void o0_sched_publish_deferred(void) {
+    uint32_t cpu = cpu_index();
+    struct o0_runqueue *rq = &runqueues[cpu];
+    o0_irq_state_t irq = o0_irq_save();
+    for (;;) {
+        uint32_t tail = rq->deferred_tail;
+        if (tail == __atomic_load_n(&rq->deferred_head, __ATOMIC_ACQUIRE)) {
+            break;
+        }
+        struct o0_thread *thread = rq->deferred[tail % O0_DEFERRED_MAX];
+        rq->deferred[tail % O0_DEFERRED_MAX] = NULL;
+        __atomic_store_n(&rq->deferred_tail, tail + 1u, __ATOMIC_RELEASE);
+        if (thread == NULL) {
+            continue;
+        }
+        thread->off_cpu = true;
+        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) == O0_THREAD_READY) {
+            o0_sched_enqueue(thread);
+        }
+    }
+    o0_irq_restore(irq);
+}
+
 static void switch_to(struct o0_thread *next) {
     uint32_t cpu = cpu_index();
     struct o0_runqueue *rq = &runqueues[cpu];
@@ -335,8 +393,13 @@ static void switch_to(struct o0_thread *next) {
         o0_arch_set_rsp0(next->kernel_stack_top);
     }
     o0_cpu_local[cpu].current = (uint64_t)(uintptr_t)next;
+    next->off_cpu = false;
 
     x86_64_context_switch(&prev->rsp, next->rsp);
+
+    /* This CPU resumed us: whatever it retired before the switch has left its
+     * stack and can now be queued or handed to a joiner. */
+    o0_sched_publish_deferred();
 }
 
 void o0_sched_yield(void) {
@@ -346,25 +409,40 @@ void o0_sched_yield(void) {
     o0_irq_state_t irq = o0_irq_save();
     uint32_t cpu = cpu_index();
     struct o0_thread *me = runqueues[cpu].current;
+    struct o0_thread *idle = idle_for(cpu);
 
+    /* The thread was moved to another CPU while it runs here. It must leave
+     * this CPU before the target CPU can publish and run it. */
     if (me != NULL && me->cpu != cpu && me->state == O0_THREAD_RUNNING) {
         me->state = O0_THREAD_READY;
-        o0_sched_enqueue(me);
-        switch_to(idle_for(cpu));
+        retire(cpu, me);
+        if (me != idle) {
+            switch_to(idle);
+        }
         o0_irq_restore(irq);
         return;
     }
 
     struct o0_thread *next = take_next(cpu);
 
-    if (next == NULL || next == me) {
+    if (next == NULL) {
+        /* A blocked or exited thread cannot stay here, because the CPU has no
+         * other work; park on the idle thread so the retire is published. */
+        if (me == NULL || me == idle || me->state == O0_THREAD_RUNNING) {
+            o0_irq_restore(irq);
+            return;
+        }
+        if (me->state == O0_THREAD_EXITED) {
+            retire(cpu, me);
+        }
+        switch_to(idle);
         o0_irq_restore(irq);
         return;
     }
 
     if (me != NULL && me->state == O0_THREAD_RUNNING) {
         me->state = O0_THREAD_READY;
-        o0_sched_enqueue(me);
+        retire(cpu, me);
     }
 
     switch_to(next);
@@ -382,6 +460,8 @@ void o0_sched_block(uint32_t reason) {
     me->state = O0_THREAD_BLOCKED;
     me->block_reason = reason;
     me->timeslice = O0_DEFAULT_TIMESLICE;
+    /* The blocked thread stays off every run queue until a waker makes it
+     * READY, so there is nothing to retire here. */
 
     struct o0_thread *next = take_next(cpu);
     if (next == NULL) {
@@ -393,6 +473,7 @@ void o0_sched_block(uint32_t reason) {
         }
         me->state = O0_THREAD_RUNNING;
         me->block_reason = O0_BLOCK_NONE;
+        me->off_cpu = false;
         o0_irq_restore(irq);
         return;
     }

@@ -35,6 +35,9 @@ static bool thread_system_ready;
 /* Entry point for a fresh thread: interrupts are still disabled by the context
  * switch. User threads enter ring 3; kernel threads call their entry normally. */
 static void o0_thread_trampoline(void) {
+    /* First run of a fresh thread: publish whatever the previous occupant of
+     * this CPU retired before the switch that brought us here. */
+    o0_sched_publish_deferred();
     __asm__ volatile ("sti" : : : "memory");
 
     struct o0_thread *self = o0_sched_current();
@@ -120,6 +123,9 @@ void o0_thread_release_slot(struct o0_thread *thread) {
     thread->user_arg2 = 0;
     thread->wake_status = 0;
     thread->detached = false;
+    thread->exited = false;
+    thread->joined = false;
+    thread->off_cpu = false;
     thread->name[0] = '\0';
     thread->vruntime = 0;
     thread->weight = 1024;
@@ -398,6 +404,7 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     thread->preemptible = true;
     thread->exited = false;
     thread->joined = false;
+    thread->off_cpu = false;
     thread->user_ptr = NULL;
     thread->gs_base = 0;
     thread->fs_base = 0;
@@ -564,6 +571,22 @@ o0_status o0_thread_join(o0_thread_t *thread, int *status) {
     thread->joined = true;
     thread->join_waiter = NULL;
     o0_irq_restore(irq);
+
+    /* An exiting thread marks itself EXITED and then switches away. Until that
+     * switch is complete it still runs on its own kernel stack, so freeing the
+     * stack here would hand the memory to a new thread that then writes over
+     * the exiting thread's frame. Wait until the CPU that ran it published it
+     * as off-CPU. */
+    for (;;) {
+        o0_irq_state_t wait_irq = o0_irq_save();
+        bool left = __atomic_load_n(&thread->off_cpu, __ATOMIC_ACQUIRE);
+        o0_irq_restore(wait_irq);
+        if (left) {
+            break;
+        }
+        o0_thread_yield();
+    }
+
     o0_thread_free_resources(thread);
     o0_thread_release_slot(thread);
     return O0_OK;

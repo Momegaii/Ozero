@@ -78,6 +78,7 @@ struct o0_thread {
     bool preemptible;
     bool exited;
     bool joined;
+    bool off_cpu;             /* set once the thread has left its kernel stack */
 
     char name[O0_THREAD_NAME_MAX];
 
@@ -113,6 +114,10 @@ void o0_thread_free_resources(struct o0_thread *thread);
 struct o0_thread *o0_thread_by_index(uint32_t index);
 uint32_t o0_thread_count(void);
 void o0_thread_tick(uint64_t now);
+
+/* Called by the thread that is running now; publishes the threads that the
+ * previous occupant of this CPU retired. */
+void o0_sched_publish_deferred(void);
 void o0_thread_wake(struct o0_thread *thread);
 /* Wakes a blocked thread with a result visible to o0_thread_block_result. */
 void o0_thread_wake_result(struct o0_thread *thread, int64_t status);

@@ -209,6 +209,19 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
     o0_serial_hex(frame->cs);
     o0_serial_puts(" rflags=");
     o0_serial_hex(frame->rflags);
+    o0_serial_puts(" cpu=");
+    o0_serial_dec(o0_cpu_index());
+    {
+        struct o0_thread *current = o0_sched_current();
+        if (current != NULL) {
+            o0_serial_puts(" thread=");
+            o0_serial_puts(current->name);
+            o0_serial_puts(" id=");
+            o0_serial_dec(current->id);
+            o0_serial_puts(" state=");
+            o0_serial_dec(current->state);
+        }
+    }
     o0_serial_puts("\nOZERO: fault code=");
     /* The printed RIP is not always an instruction boundary when delivery itself
      * failed, so show the bytes around it. Only touched for the kernel image
