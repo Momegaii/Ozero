@@ -80,14 +80,16 @@ _start:
     testq %rax, %rax
     jne fail_9
 
-    movl $15, %eax                 /* foreign-budget memory is not mappable */
+    movl $15, %eax                 /* memory-object sharing: a granted object from
+                                    * another budget is mappable when the handle
+                                    * carries MAP (ADR 0024) */
     movq %r14, %rdi
-    movabsq $0x50000000, %rsi
+    movabsq $0x51000000, %rsi
     movl $4096, %edx
     movl $3, %r10d
     xorl %r8d, %r8d
     syscall
-    cmpq $-5, %rax                 /* EPERM */
+    testq %rax, %rax
     jne fail_m1
 
     movl $14, %eax                 /* memory_create(4096) on our own budget */
