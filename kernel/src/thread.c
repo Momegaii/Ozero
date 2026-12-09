@@ -458,7 +458,8 @@ void o0_thread_reap_detached(void) {
         struct o0_thread *thread = &thread_table[i];
         if (thread->state != O0_THREAD_EXITED || !thread->detached ||
             thread->joined || thread->join_waiter != NULL ||
-            thread->cpu != cpu || thread == o0_sched_current()) {
+            thread->cpu != cpu || thread == o0_sched_current() ||
+            !__atomic_load_n(&thread->off_cpu, __ATOMIC_ACQUIRE)) {
             continue;
         }
         o0_thread_free_resources(thread);

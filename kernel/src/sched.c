@@ -363,9 +363,13 @@ void o0_sched_publish_deferred(void) {
         if (thread == NULL) {
             continue;
         }
-        thread->off_cpu = true;
+        /* Decide from the state first. The off-CPU mark is the last write to
+         * this thread: after it a joiner or the detached reaper may free the
+         * slot at any time, so nothing may touch the thread afterwards. */
         if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) == O0_THREAD_READY) {
             o0_sched_enqueue(thread);
+        } else {
+            __atomic_store_n(&thread->off_cpu, true, __ATOMIC_RELEASE);
         }
     }
     o0_irq_restore(irq);
@@ -393,7 +397,7 @@ static void switch_to(struct o0_thread *next) {
         o0_arch_set_rsp0(next->kernel_stack_top);
     }
     o0_cpu_local[cpu].current = (uint64_t)(uintptr_t)next;
-    next->off_cpu = false;
+    __atomic_store_n(&next->off_cpu, false, __ATOMIC_RELEASE);
 
     x86_64_context_switch(&prev->rsp, next->rsp);
 
