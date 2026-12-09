@@ -414,9 +414,9 @@ void o0_sched_yield(void) {
     /* The thread was moved to another CPU while it runs here. It must leave
      * this CPU before the target CPU can publish and run it. */
     if (me != NULL && me->cpu != cpu && me->state == O0_THREAD_RUNNING) {
-        me->state = O0_THREAD_READY;
-        retire(cpu, me);
         if (me != idle) {
+            me->state = O0_THREAD_READY;
+            retire(cpu, me);
             switch_to(idle);
         }
         o0_irq_restore(irq);
@@ -442,6 +442,9 @@ void o0_sched_yield(void) {
 
     if (me != NULL && me->state == O0_THREAD_RUNNING) {
         me->state = O0_THREAD_READY;
+        retire(cpu, me);
+    } else if (me != NULL && me->state == O0_THREAD_EXITED) {
+        /* The joiner waits for this before it frees the kernel stack. */
         retire(cpu, me);
     }
 
