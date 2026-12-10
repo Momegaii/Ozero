@@ -256,6 +256,7 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
 - More than 2 CPUs: the `-smp 2` cells prove CPU 1, not CPU 2 or 3. Physical
   Core 2 Quad hardware is still unproven.
 - Stage 7–10: PE loader completion, Windows user-mode ABI, graphics compatibility, modern hardware expansion.
+- ADR 0025 proposes going beyond the 8.1 reference: load-aware placement of new ring-3 threads (least busy online CPU with `tss_ready`), instead of pure round robin. Status: Proposed. Not implemented. Open question: run-queue depth vs busy share.
 - QEMU `sendkey` does not generate observable PS/2 keyboard events; manual testing with `-usb -usbdevice keyboard -display sdl` required for full input acceptance.
 
 ## Rules that stay in force

@@ -8,10 +8,11 @@
  * tick preempts that CPU.
  *
  * Kernel threads may migrate between CPUs. A new user thread is placed on the
- * next online CPU whose TSS/IST is installed (tss_ready), so a process's
- * threads spread across all processors, the same rule Windows uses for a
- * process's threads. Load balancing may then move a user thread to another
- * ready CPU.
+ * online CPU with an installed TSS/IST (tss_ready) that has the smallest ready
+ * queue; ties are broken round robin, so a process's threads spread across all
+ * processors and a busy CPU is not given more work. This is load-aware
+ * placement, not pure round robin. Load balancing may then move a user thread
+ * to another ready CPU.
  */
 
 #include <stdbool.h>
@@ -83,7 +84,9 @@ static struct o0_runqueue runqueues[O0_MAX_CPUS];
 static uint64_t ticks;
 static uint32_t tick_hz = O0_DEFAULT_HZ;
 
-/* Round-robin start for placing a new user thread. */
+/* Round-robin cursor used as the tie-break when several CPUs have the same
+ * ready-queue depth. Placement is load-aware: the least busy eligible CPU
+ * wins; the cursor only breaks ties. */
 static uint32_t next_user_cpu;
 
 /* Set once a ring-3 thread has run on that CPU. This is the boot evidence that
@@ -109,26 +112,66 @@ static uint32_t cpu_index(void) {
 }
 
 /* Chooses the run-queue slot for a new thread. Kernel threads keep the boot
- * processor; a user thread goes to the next online CPU whose per-CPU TSS/IST is
- * installed, so successive threads of one process land on different CPUs. Falls
- * back to the boot processor when no other CPU can take a ring-3 thread. */
+ * processor. A user thread goes to the online CPU with an installed per-CPU
+ * TSS/IST that has the smallest ready queue; ties are broken round robin, so
+ * successive threads of one process still land on different CPUs when their
+ * loads are equal. Falls back to the boot processor when no CPU can take a
+ * ring-3 thread. This is load-aware placement, not pure round robin. */
 uint32_t o0_sched_place_new(struct o0_thread *thread) {
     if (thread == NULL || !thread->user) {
         return 0u;
     }
-    for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
-        uint32_t cpu = (next_user_cpu + i) % O0_MAX_CPUS;
-        struct o0_cpu_local *local = &o0_cpu_local[cpu];
-        if (__atomic_load_n(&local->online, __ATOMIC_ACQUIRE) == 0) {
+
+    /* Collect the CPUs that can run a ring-3 thread. */
+    uint32_t eligible[O0_MAX_CPUS];
+    uint32_t nelig = 0u;
+    for (uint32_t cpu = 0u; cpu < O0_MAX_CPUS; ++cpu) {
+        if (__atomic_load_n(&o0_cpu_local[cpu].online, __ATOMIC_ACQUIRE) == 0) {
             continue;
         }
-        if (__atomic_load_n(&local->tss_ready, __ATOMIC_ACQUIRE) == 0) {
+        if (__atomic_load_n(&o0_cpu_local[cpu].tss_ready, __ATOMIC_ACQUIRE) == 0) {
             continue;
         }
-        next_user_cpu = (cpu + 1u) % O0_MAX_CPUS;
-        return cpu;
+        eligible[nelig++] = cpu;
     }
-    return 0u;
+    if (nelig == 0u) {
+        return 0u;
+    }
+
+    /* Find the smallest ready-queue depth among eligible CPUs. */
+    uint32_t min_count = UINT32_MAX;
+    for (uint32_t i = 0u; i < nelig; ++i) {
+        uint32_t count = o0_sched_ready_count_cpu(eligible[i]);
+        if (count < min_count) {
+            min_count = count;
+        }
+    }
+
+    /* Break ties in round-robin order, starting from the placement cursor. */
+    uint32_t start = __atomic_load_n(&next_user_cpu, __ATOMIC_RELAXED);
+    uint32_t chosen = eligible[0];
+    for (uint32_t offset = 0u; offset < O0_MAX_CPUS; ++offset) {
+        uint32_t cpu = (start + offset) % O0_MAX_CPUS;
+        bool is_eligible = false;
+        for (uint32_t i = 0u; i < nelig; ++i) {
+            if (eligible[i] == cpu) {
+                is_eligible = true;
+                break;
+            }
+        }
+        if (!is_eligible) {
+            continue;
+        }
+        if (o0_sched_ready_count_cpu(cpu) != min_count) {
+            continue;
+        }
+        chosen = cpu;
+        break;
+    }
+
+    __atomic_store_n(&next_user_cpu, (chosen + 1u) % O0_MAX_CPUS,
+                     __ATOMIC_RELAXED);
+    return chosen;
 }
 
 static uint32_t thread_weight(struct o0_thread *thread) {
