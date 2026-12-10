@@ -189,6 +189,18 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   `OZERO: ring3 thread on cpu=0` and `OZERO: ring3 thread on cpu=1`, and still
   pass the TLB shootdown, `smp scheduling`, `smp user churn` and stress checks.
   The `-smp 1` cells print only `cpu=0`.
+- **Open fault seen again:** run 48551872137 (docs only, on `0ce45ce`) is red.
+  One cell stopped in `Install build and emulator dependencies` (infrastructure).
+  Cell `boot (bios, max, smp=2)` failed in its build step: `framebuffer-check`
+  booted a 1-CPU guest and hit
+  `EXCEPTION vector=13 error=0 rip=0xffffffff800073d0 ... cpu=0 thread=usertest id=3`.
+  The fault bytes place `rip` in `o0_sched_publish_deferred` at the loop head that
+  reads `dequeued_tail` (base register plus `0xffffffff8008ae5c`, this build's
+  `runqueues[0] + 0x5c`). The same signature appears in runs 48324066887,
+  48327347606 and 48493907566, all before the placement change, so it is a
+  long-standing intermittent fault and not caused by the user-thread spread.
+  It is not fixed yet; it needs a focused pass with the register value at the
+  fault and a kernel build that can be symbolized from the CI log.
 
 ## Open items
 
