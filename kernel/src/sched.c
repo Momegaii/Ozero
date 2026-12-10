@@ -25,6 +25,8 @@
 #include "ozero/sync.h"
 #include "ozero/types.h"
 
+#include "serial.h"
+
 #include "thread_internal.h"
 
 #define O0_DEFAULT_TIMESLICE 5u
@@ -665,6 +667,40 @@ void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
         }
         switch_to(next);
     }
+}
+
+/* Prints the addresses this file owns, so a fault report can name the code
+ * that was running even when the emulator's build differs from a local one. */
+void o0_sched_debug_report(void) {
+    o0_serial_puts("OZERO: sched syms yield=");
+    o0_serial_hex((uint64_t)(uintptr_t)(void *)&o0_sched_yield);
+    o0_serial_puts(" publish=");
+    o0_serial_hex((uint64_t)(uintptr_t)(void *)&o0_sched_publish_deferred);
+    o0_serial_puts(" switch=");
+    o0_serial_hex((uint64_t)(uintptr_t)(void *)&switch_to);
+    o0_serial_puts(" take=");
+    o0_serial_hex((uint64_t)(uintptr_t)(void *)&take_next);
+    o0_serial_puts(" rq=");
+    o0_serial_hex((uint64_t)(uintptr_t)(void *)&runqueues[0]);
+    o0_serial_puts(" idle=");
+    o0_serial_hex((uint64_t)(uintptr_t)(void *)&boot_thread);
+    o0_serial_puts("\n");
+    struct o0_thread *me = runqueues[cpu_index()].current;
+    o0_serial_puts("OZERO: sched cur=");
+    o0_serial_hex((uint64_t)(uintptr_t)(void *)me);
+    if (me != NULL) {
+        o0_serial_puts(" cpu=");
+        o0_serial_dec(me->cpu);
+        o0_serial_puts(" state=");
+        o0_serial_dec(me->state);
+        o0_serial_puts(" rsp=");
+        o0_serial_hex(me->rsp);
+        o0_serial_puts(" ktop=");
+        o0_serial_hex(me->kernel_stack_top);
+        o0_serial_puts(" offcpu=");
+        o0_serial_dec(me->off_cpu ? 1u : 0u);
+    }
+    o0_serial_puts("\n");
 }
 
 O0_NORETURN void o0_sched_start(void) {

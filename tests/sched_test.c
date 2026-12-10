@@ -21,6 +21,7 @@
 #include "ozero/types.h"
 
 #include "../kernel/src/thread_internal.h"
+#include "../kernel/src/serial.h"
 
 /* ---- stubs ---- */
 
@@ -85,6 +86,12 @@ void o0_thread_tick(uint64_t now) {
     (void)now;
     ++thread_tick_calls;
 }
+
+/* Serial output is inert here; the scheduler only prints on a fault report. */
+void o0_serial_putc(char c) { (void)c; }
+void o0_serial_puts(const char *s) { (void)s; }
+void o0_serial_dec(uint64_t v) { (void)v; }
+void o0_serial_hex(uint64_t v) { (void)v; }
 
 void o0_thread_reap_detached(void) {}
 

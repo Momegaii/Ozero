@@ -118,6 +118,10 @@ void o0_thread_tick(uint64_t now);
 /* Called by the thread that is running now; publishes the threads that the
  * previous occupant of this CPU retired. */
 void o0_sched_publish_deferred(void);
+
+/* Prints the scheduler's own symbol addresses and the current thread state for
+ * a fault report. */
+void o0_sched_debug_report(void);
 void o0_thread_wake(struct o0_thread *thread);
 /* Wakes a blocked thread with a result visible to o0_thread_block_result. */
 void o0_thread_wake_result(struct o0_thread *thread, int64_t status);

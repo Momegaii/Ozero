@@ -234,6 +234,7 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
         }
     }
     o0_serial_puts("\n");
+    o0_sched_debug_report();
     extern void x86_64_idt_audit(void);
     x86_64_idt_audit();
     halt_forever();
