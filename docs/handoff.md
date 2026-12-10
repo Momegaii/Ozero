@@ -125,17 +125,27 @@ sequence exists.
   wait for it before they free anything.
 - **CI on `3247e4c`:** run 48327347606, 17/18 jobs success. The only failure is
   `boot (bios, qemu64, smp=2)`, which also failed at the 13/18 baseline. Its
-  log now shows a `#GP` (`vector=13 error=0`) inside `o0_sched_yield` with
-  `cpu=0 thread=usertest id=3` after the desktop boots, so the scheduler still
-  has a fault on that cell. Every other boot cell, both `smp=1` and `smp=2`,
-  now passes.
+  log showed a `#GP` (`vector=13 error=0`) in the scheduler path with
+  `cpu=0 thread=usertest id=3` after the desktop booted, so one cell still had
+  a fault. Every other boot cell, both `smp=1` and `smp=2`, passed.
 - **CI on `2b18a45`:** run 48331429389, 17/18 again. The same cell failed in
   its build step (not a boot), while sixteen other jobs built the same tree,
   so that failure is treated as infrastructure, not as code evidence.
-- **Host evidence:** `make kernel` exit 0 and `make test` exit 0 on `2b18a45`
+- **Green `main` on `24c3cbc`:** run 48497105549, **18/18 jobs success**, all
+  twelve boot cells (`bios`/`uefi` × `qemu64`/`Haswell-v1`/`max` × `smp=1`/`smp=2`),
+  `lock-order-boot`, the three `smp=2` storage cells and `host-sanitizers`.
+  The serial log of `boot (bios, qemu64, smp=2)` now reaches
+  `smp concurrency stress complete` and `wave3 self-test complete` with zero
+  `EXCEPTION` lines, so the 2-CPU stress fault is closed by evidence from that
+  run. `24c3cbc` also adds a fault-time report of the scheduler symbol
+  addresses and the current thread state; it prints only after a fatal fault.
+- **Host evidence:** `make kernel` exit 0 and `make test` exit 0 on `24c3cbc`
   (scheduler unit tests 6/6).
 - **Not claimed:** no cell above is called verified beyond the job
-  conclusions and the serial logs named here.
+  conclusions and the serial logs named here. No physical hardware was run;
+  all of it is QEMU evidence. The fault is closed for the tested cells only,
+  and the retire/off-CPU change is new code that deserves a later stress pass
+  on real Core 2 hardware.
 
 ## Open items
 
