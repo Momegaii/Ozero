@@ -134,6 +134,23 @@ static o0_status spawn_finish(o0_as_t *as, struct o0_budget *child_budget,
         return O0_ENOMEM;
     }
 
+    /* Install the grants before the thread exists. The new thread may be
+     * placed on another CPU, and masking interrupts here would not stop that
+     * CPU from running it at once; a child that starts before its handles are
+     * installed sees a bad handle. Creating the thread last makes the spawn
+     * atomic from the child's point of view. */
+    uint64_t installed[O0_HANDLE_MAX];
+    for (size_t i = 0; i < grant_count; ++i) {
+        st = o0_handle_install_owned(proc->handles, grants[i].object,
+                                     grants[i].rights, &installed[i]);
+        if (st != O0_OK) {
+            o0_process_destroy(proc);
+            o0_as_destroy(as);
+            o0_object_unref(&child_budget->obj);
+            return st;
+        }
+    }
+
     struct o0_thread_attr attr = {
         .name = name,
         .entry = NULL,
@@ -144,39 +161,18 @@ static o0_status spawn_finish(o0_as_t *as, struct o0_budget *child_budget,
                  ((flags & O0_SPAWN_DETACHED) != 0 ? O0_THREAD_FLAG_DETACHED : 0u),
         .user_entry = user_entry,
         .user_rsp = O0_USER_STACK_TOP - 16u,
-        .user_arg0 = proc->bootstrap_handle,
-        .user_arg1 = 0,
-        .user_arg2 = 0,
+        .user_arg0 = grant_count > 0 ? installed[0] : proc->bootstrap_handle,
+        .user_arg1 = grant_count > 1 ? installed[1] : 0,
+        .user_arg2 = grant_count > 2 ? installed[2] : 0,
     };
-    /* The new thread is runnable as soon as o0_thread_create enqueues it, so
-     * grants and bootstrap arguments must be in place with preemption off. */
-    o0_irq_state_t irq = o0_irq_save();
     o0_thread_t *thread = NULL;
     st = o0_thread_create(proc, &attr, &thread);
     if (st != O0_OK) {
-        o0_irq_restore(irq);
         o0_process_destroy(proc);
         o0_as_destroy(as);
         o0_object_unref(&child_budget->obj);
         return st;
     }
-
-    uint64_t installed[O0_HANDLE_MAX];
-    for (size_t i = 0; i < grant_count; ++i) {
-        st = o0_handle_install_owned(proc->handles, grants[i].object,
-                                     grants[i].rights, &installed[i]);
-        if (st != O0_OK) {
-            o0_irq_restore(irq);
-            o0_process_destroy(proc);
-            o0_as_destroy(as);
-            o0_object_unref(&child_budget->obj);
-            return st;
-        }
-    }
-    thread->user_arg0 = grant_count > 0 ? installed[0] : proc->bootstrap_handle;
-    thread->user_arg1 = grant_count > 1 ? installed[1] : 0;
-    thread->user_arg2 = grant_count > 2 ? installed[2] : 0;
-    o0_irq_restore(irq);
 
     o0_object_unref(&child_budget->obj);
     *out = thread;

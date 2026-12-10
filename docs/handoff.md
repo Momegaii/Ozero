@@ -226,6 +226,14 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   `OZERO: wave3 done spawner status=0`. The `spawn failed at=` line that also
   appears is the expected negative test with a forged image handle
   (`st=0x3`, `O0_EINVAL`). Host: `make kernel` exit 0, `make test` exit 0.
+- **Spawn fix after run 48564727172:** that run failed in
+  `boot (bios, Haswell-v1, smp=2)` with the new diagnostic line
+  `OZERO: spawn failed at=image-handle st=0x3` (`O0_EINVAL`) and
+  `wave3 done spawner status=1`. Cause: `spawn_finish()` created the child
+  thread first and installed its grant handles after, relying on local
+  interrupts off. That is enough only when the child runs on the same CPU; a
+  child placed on CPU 1 could run before its handles existed. `kernel/src/user.c`
+  now installs the grants first and creates the thread last.
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
   fixed. It did not appear in run 48563555079, but it appeared in 4 earlier
   runs, so treat it as live until a long stress pass is clean.
