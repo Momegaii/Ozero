@@ -161,8 +161,8 @@ Ordered by cost and by fit with the current tree:
 3. **Topology from CPUID.** Record SMT siblings and cache-sharing masks at boot. Feeds load
    balancing only after the 2-CPU stress crash is fixed.
 4. **Per-CPU TSS/IST (ADR 0015)** before user threads run on APs. This is the real "use all
-   cores" step for a Core 2 Quad. It is implemented in the tree, and user threads are placed
-   across CPUs; boot evidence on `-smp 2` is still pending.
+   cores" step for a Core 2 Quad. It is implemented in the tree; user threads are placed
+   across CPUs, and CI run 48549929604 shows a ring-3 thread on CPU 1 in every `-smp 2` cell.
 5. **ACPI `_CST`-driven C-states.** Large scope; only worth it after idle halting and usage
    accounting exist, and after the physical-boot gate is opened.
 6. **Do not import** Linux's `/proc/stat` layout, Windows' `GetSystemTimes` interface or their

@@ -183,8 +183,12 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
 - `OZERO: ring3 thread on cpu=N` prints once per CPU slot when a ring-3 thread
   actually starts there.
 - Host evidence: `make test` checks the round robin, the CPU-0 fallback and the
-  `O0_EBUSY` refusal. Boot evidence is pending a `-smp 2` CI run: the marker
-  must appear for `cpu=0` and `cpu=1`.
+  `O0_EBUSY` refusal.
+- Boot evidence: CI run 48549929604 on `bca2b92` is green. All six `-smp 2`
+  cells (BIOS and UEFI, qemu64, Haswell-v1 and max CPUs) print
+  `OZERO: ring3 thread on cpu=0` and `OZERO: ring3 thread on cpu=1`, and still
+  pass the TLB shootdown, `smp scheduling`, `smp user churn` and stress checks.
+  The `-smp 1` cells print only `cpu=0`.
 
 ## Open items
 
@@ -192,8 +196,8 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
 - Wave 4.4–4.7: partition discovery, crash consistency, VFS page cache.
 - Real storage protocol driver (AHCI/NVMe) and observed green QEMU storage cells.
 - Approved filesystem format and crash-consistency/recovery design (OzeroFS remains a proposal).
-- Boot evidence that a ring-3 thread runs on an application processor
-  (`OZERO: ring3 thread on cpu=1`).
+- More than 2 CPUs: the `-smp 2` cells prove CPU 1, not CPU 2 or 3. Physical
+  Core 2 Quad hardware is still unproven.
 - Stage 7–10: PE loader completion, Windows user-mode ABI, graphics compatibility, modern hardware expansion.
 - QEMU `sendkey` does not generate observable PS/2 keyboard events; manual testing with `-usb -usbdevice keyboard -display sdl` required for full input acceptance.
 
