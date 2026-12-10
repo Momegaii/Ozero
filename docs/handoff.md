@@ -241,6 +241,11 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
   fixed. It did not appear in runs 48563555079 or 48567456319, but it appeared
   in 4 earlier runs, so treat it as live until a long stress pass is clean.
+  Run 48568700371 hit it again in `boot (bios, Haswell-v1, smp=1)` with
+  `rip=0xffffffff800073d0`, a 1-CPU boot where no user thread can move. The
+  saved `rsp` was `0xffff80001ff967f8` while the current thread's kernel stack
+  top was `0xffff90003700f000`, so the frame was likely taken on an IST stack.
+  The next step is to print the general registers in the fault report.
 
 ## Open items
 
