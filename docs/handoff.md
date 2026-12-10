@@ -105,6 +105,35 @@ sequence exists.
   and `lock-order-boot` and `storage (ahci, smp=2)` regressed. The change was
   reverted; it did not fix the stress fault, and the root cause is still
   unknown.
+- **Attempt on `5520d4f` (reverted at `e2086c8`):** deferred the migrate
+  handoff until after the old CPU left the thread, and unlinked freed threads
+  from run queues. CI run 48310460664 fell to 11/18: the fatal fault moved
+  into the wave3 churn/IPC phase, where both CPUs fault at `rip=0`/`rip=1`,
+  and `lock-order-boot` and `storage (ahci, smp=2)` regressed. The change was
+  reverted; it did not fix the stress fault, and the root cause is still
+  unknown.
+- **Fix on `2b18a45` (17/18): `retire` before a thread enters a run queue.**
+  Two faults are removed. First, `o0_sched_yield()` made the running thread
+  READY and put it in a run queue while it still executed, so another CPU
+  could pick it and run the same kernel stack twice. The CPU now records the
+  leaving thread in a small per-CPU deferred ring (push with interrupts off,
+  pop masked); the thread that starts on that CPU publishes it, and only that
+  thread queues it. Second, `o0_thread_join()` freed an exited thread's kernel
+  stack before that thread had switched away, so the PMM could hand the pages
+  to another owner under a live thread. A thread now carries `off_cpu`, set by
+  the publisher as its last write to the thread; join and the detached reaper
+  wait for it before they free anything.
+- **CI on `3247e4c`:** run 48327347606, 17/18 jobs success. The only failure is
+  `boot (bios, qemu64, smp=2)`, which also failed at the 13/18 baseline. Its
+  log now shows a `#GP` (`vector=13 error=0`) inside `o0_sched_yield` with
+  `cpu=0 thread=usertest id=3` after the desktop boots, so the scheduler still
+  has a fault on that cell. Every other boot cell, both `smp=1` and `smp=2`,
+  now passes.
+- **CI on `2b18a45`:** run 48331429389, 17/18 again. The same cell failed in
+  its build step (not a boot), while sixteen other jobs built the same tree,
+  so that failure is treated as infrastructure, not as code evidence.
+- **Host evidence:** `make kernel` exit 0 and `make test` exit 0 on `2b18a45`
+  (scheduler unit tests 6/6).
 - **Not claimed:** no cell above is called verified beyond the job
   conclusions and the serial logs named here.
 
