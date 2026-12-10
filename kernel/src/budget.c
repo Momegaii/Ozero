@@ -49,7 +49,9 @@ O0_NODISCARD o0_status o0_budget_split(struct o0_budget *parent, uint64_t limit,
     if (parent == NULL || out == NULL || limit == 0) {
         return O0_EINVAL;
     }
-    if (parent->used > parent->limit || limit > parent->limit - parent->used) {
+    /* Advisory only: o0_budget_charge() below is the atomic decision. */
+    uint64_t used = __atomic_load_n(&parent->used, __ATOMIC_ACQUIRE);
+    if (used > parent->limit || limit > parent->limit - used) {
         return O0_ENOMEM;
     }
 
@@ -84,9 +86,10 @@ void o0_budget_snapshot(const struct o0_budget *budget,
         out->remaining = 0;
         return;
     }
+    uint64_t used = __atomic_load_n(&budget->used, __ATOMIC_ACQUIRE);
     out->limit = budget->limit;
-    out->used = budget->used;
-    out->remaining = budget->used < budget->limit ? budget->limit - budget->used : 0;
+    out->used = used;
+    out->remaining = used < budget->limit ? budget->limit - used : 0;
 }
 
 O0_NODISCARD o0_status o0_budget_charge(struct o0_budget *budget, size_t bytes) {
@@ -96,14 +99,23 @@ O0_NODISCARD o0_status o0_budget_charge(struct o0_budget *budget, size_t bytes) 
     if (bytes == 0) {
         return O0_OK;
     }
-    if (budget->used > budget->limit) {
-        return O0_ENOMEM;
+    /* A budget is charged from more than one CPU now that user threads run on
+     * every ready CPU, so the check and the update must be one atomic step.
+     * `limit` never changes after creation, so only `used` needs the loop. */
+    uint64_t add = (uint64_t)bytes;
+    uint64_t used = __atomic_load_n(&budget->used, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (used > budget->limit) {
+            return O0_ENOMEM;
+        }
+        if (add > budget->limit - used) {
+            return O0_ENOMEM;
+        }
+        if (__atomic_compare_exchange_n(&budget->used, &used, used + add, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return O0_OK;
+        }
     }
-    if ((uint64_t)bytes > budget->limit - budget->used) {
-        return O0_ENOMEM;
-    }
-    budget->used += (uint64_t)bytes;
-    return O0_OK;
 }
 
 void o0_budget_uncharge(struct o0_budget *budget, size_t bytes) {
@@ -111,9 +123,12 @@ void o0_budget_uncharge(struct o0_budget *budget, size_t bytes) {
         return;
     }
     uint64_t amount = (uint64_t)bytes;
-    if (amount > budget->used) {
-        budget->used = 0;
-        return;
+    uint64_t used = __atomic_load_n(&budget->used, __ATOMIC_ACQUIRE);
+    for (;;) {
+        uint64_t next = amount > used ? 0u : used - amount;
+        if (__atomic_compare_exchange_n(&budget->used, &used, next, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return;
+        }
     }
-    budget->used -= amount;
 }

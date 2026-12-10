@@ -212,6 +212,14 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   reset under the same lock. Run 48555984302 showed the effect without the fix:
   `PANIC: spawner did not exit with status 0` in the `nvme` and `virtio`
   storage cells, and the lock-order cell stopped after `ipc client`.
+- **Second fix: the budget counter is atomic.** `kernel/src/budget.c` changed
+  `used` with plain read-modify-write, and a budget is charged from both CPUs
+  once ring-3 threads run on both. A lost update inflates `used`, so a later
+  `o0_budget_charge()` fails with `O0_ENOMEM`; the spawner then exits 1. Run
+  48559244422 still showed `PANIC: spawner did not exit with status 0` in
+  `storage (ahci, smp=2)` (17/18 jobs). `charge`, `uncharge`, `split` and the
+  snapshot now use compare-exchange on `used`. This failure never appears in
+  the evidence before the placement change, so it is treated as a regression.
 
 ## Open items
 
