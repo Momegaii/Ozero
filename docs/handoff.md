@@ -147,13 +147,53 @@ sequence exists.
   and the retire/off-CPU change is new code that deserves a later stress pass
   on real Core 2 hardware.
 
+## P1 — CPU usage accounting (implemented, host-tested)
+
+Reference: `docs/research/cpu-hardware-windows81-and-linux.md` sections 4 and 6,
+items 1 and 2. Windows 8.1 derives per-processor usage from the idle thread's
+time on that processor; Ozero now uses the same rule, with no Windows interface
+imported.
+
+- Each CPU counts its own scheduler ticks (`cpu_total_ticks`) and how many of
+them ran while that CPU's idle thread was current (`cpu_idle_ticks`). The CPU
+that takes the tick is the only writer, so there is no cross-CPU lock; readers
+use atomic loads.
+- `o0_sched_cpu_usage(cpu, &usage)` returns total ticks, idle ticks, busy share
+in 1/1000 units, the run-queue depth and the online flag for one CPU.
+- `o0_sched_report_cpu_usage()` prints one `OZERO: cpu usage ...` line per CPU
+slot after the stage demos and before the scheduler starts.
+- Idle halting was already present: `o0_cpu_idle()` and the AP idle loop both
+run `sti; hlt`, so an idle CPU sleeps until the LAPIC timer interrupts it.
+- Host evidence: `make test` scheduler unit test checks the counters and the
+out-of-range rejection. No boot or QEMU evidence is recorded yet for the new
+serial lines.
+
+## P2 — Ring-3 threads on every CPU (implemented, host-tested)
+
+Windows 8.1 spreads a process's threads across processors. Ozero now does the
+same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
+
+- `o0_sched_place_new()` gives each new user thread the next online CPU whose
+  TSS/IST is installed, round robin. Kernel threads still start on CPU 0.
+- `o0_thread_create()` uses it, so a spawned process no longer starts pinned to
+  the boot processor.
+- The periodic load balancer may move a user thread too, but only to a CPU with
+  `tss_ready` set. `o0_sched_migrate()` to a CPU without one returns `O0_EBUSY`
+  (ADR 0015 test plan item 6).
+- `OZERO: ring3 thread on cpu=N` prints once per CPU slot when a ring-3 thread
+  actually starts there.
+- Host evidence: `make test` checks the round robin, the CPU-0 fallback and the
+  `O0_EBUSY` refusal. Boot evidence is pending a `-smp 2` CI run: the marker
+  must appear for `cpu=0` and `cpu=1`.
+
 ## Open items
 
 - Physical-hardware validation for all stages (never run, never claimed).
 - Wave 4.4–4.7: partition discovery, crash consistency, VFS page cache.
 - Real storage protocol driver (AHCI/NVMe) and observed green QEMU storage cells.
 - Approved filesystem format and crash-consistency/recovery design (OzeroFS remains a proposal).
-- Per-CPU TSS/IST before user threads leave the BSP.
+- Boot evidence that a ring-3 thread runs on an application processor
+  (`OZERO: ring3 thread on cpu=1`).
 - Stage 7–10: PE loader completion, Windows user-mode ABI, graphics compatibility, modern hardware expansion.
 - QEMU `sendkey` does not generate observable PS/2 keyboard events; manual testing with `-usb -usbdevice keyboard -display sdl` required for full input acceptance.
 

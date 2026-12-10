@@ -122,6 +122,19 @@ void o0_sched_publish_deferred(void);
 /* Prints the scheduler's own symbol addresses and the current thread state for
  * a fault report. */
 void o0_sched_debug_report(void);
+
+/* Per-CPU time accounting, sampled from the ticks that CPU took. Idle ticks are
+ * the ticks when that CPU's idle thread was current. */
+struct o0_cpu_usage {
+    uint64_t total_ticks;
+    uint64_t idle_ticks;
+    uint32_t busy_permille; /* (total - idle) / total, in 1/1000 units */
+    uint32_t ready;         /* threads waiting in this CPU's run queue */
+    uint32_t online;
+};
+
+bool o0_sched_cpu_usage(uint32_t cpu, struct o0_cpu_usage *out);
+void o0_sched_report_cpu_usage(void);
 void o0_thread_wake(struct o0_thread *thread);
 /* Wakes a blocked thread with a result visible to o0_thread_block_result. */
 void o0_thread_wake_result(struct o0_thread *thread, int64_t status);
@@ -137,6 +150,9 @@ void o0_sched_init(void);
 O0_NORETURN void o0_sched_start(void);
 struct o0_thread *o0_sched_current(void);
 void o0_sched_enqueue(struct o0_thread *thread);
+/* Run-queue slot for a new thread: 0 for kernel threads, else the next online
+ * CPU whose TSS/IST is installed. */
+uint32_t o0_sched_place_new(struct o0_thread *thread);
 void o0_sched_yield(void);
 void o0_sched_block(uint32_t reason);
 void o0_sched_tick(void);

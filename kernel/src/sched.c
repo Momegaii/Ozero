@@ -7,8 +7,11 @@
  * The BSP tick advances global time and scans sleepers; every CPU's local-APIC
  * tick preempts that CPU.
  *
- * Kernel threads may migrate between CPUs. User threads may run on any CPU
- * whose TSS/IST is installed (tss_ready).
+ * Kernel threads may migrate between CPUs. A new user thread is placed on the
+ * next online CPU whose TSS/IST is installed (tss_ready), so a process's
+ * threads spread across all processors, the same rule Windows uses for a
+ * process's threads. Load balancing may then move a user thread to another
+ * ready CPU.
  */
 
 #include <stdbool.h>
@@ -79,6 +82,20 @@ static struct o0_runqueue runqueues[O0_MAX_CPUS];
 
 static uint64_t ticks;
 static uint32_t tick_hz = O0_DEFAULT_HZ;
+
+/* Round-robin start for placing a new user thread. */
+static uint32_t next_user_cpu;
+
+/* Set once a ring-3 thread has run on that CPU. This is the boot evidence that
+ * user threads are no longer pinned to the boot processor. */
+static bool user_seen_on_cpu[O0_MAX_CPUS];
+
+/* Per-CPU tick accounting. The CPU that owns the tick updates its own slot, so
+ * no cross-CPU lock is needed and a reader only needs atomic loads. A tick is
+ * idle when that CPU's idle thread is current; this is the same rule Windows
+ * uses when it adds the idle thread's time to processor idle time. */
+static uint64_t cpu_total_ticks[O0_MAX_CPUS];
+static uint64_t cpu_idle_ticks[O0_MAX_CPUS];
 static bool preemption_enabled;
 static bool scheduler_ready;
 
@@ -89,6 +106,29 @@ static uint64_t last_lb_tick;
 static uint32_t cpu_index(void) {
     uint32_t cpu = o0_cpu_index();
     return cpu < O0_MAX_CPUS ? cpu : 0u;
+}
+
+/* Chooses the run-queue slot for a new thread. Kernel threads keep the boot
+ * processor; a user thread goes to the next online CPU whose per-CPU TSS/IST is
+ * installed, so successive threads of one process land on different CPUs. Falls
+ * back to the boot processor when no other CPU can take a ring-3 thread. */
+uint32_t o0_sched_place_new(struct o0_thread *thread) {
+    if (thread == NULL || !thread->user) {
+        return 0u;
+    }
+    for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
+        uint32_t cpu = (next_user_cpu + i) % O0_MAX_CPUS;
+        struct o0_cpu_local *local = &o0_cpu_local[cpu];
+        if (__atomic_load_n(&local->online, __ATOMIC_ACQUIRE) == 0) {
+            continue;
+        }
+        if (__atomic_load_n(&local->tss_ready, __ATOMIC_ACQUIRE) == 0) {
+            continue;
+        }
+        next_user_cpu = (cpu + 1u) % O0_MAX_CPUS;
+        return cpu;
+    }
+    return 0u;
 }
 
 static uint32_t thread_weight(struct o0_thread *thread) {
@@ -151,8 +191,16 @@ void o0_sched_init(void) {
         init_idle(cpu == 0u ? &boot_thread : &ap_idle[cpu], cpu);
     }
     runqueues[0].current = &boot_thread;
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        __atomic_store_n(&cpu_total_ticks[cpu], 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu_idle_ticks[cpu], 0u, __ATOMIC_RELAXED);
+    }
     ticks = 0;
     last_lb_tick = 0;
+    next_user_cpu = 0;
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        __atomic_store_n(&user_seen_on_cpu[cpu], false, __ATOMIC_RELAXED);
+    }
     preemption_enabled = false;
     scheduler_ready = true;
 }
@@ -401,6 +449,13 @@ static void switch_to(struct o0_thread *next) {
     o0_cpu_local[cpu].current = (uint64_t)(uintptr_t)next;
     __atomic_store_n(&next->off_cpu, false, __ATOMIC_RELEASE);
 
+    if (next->user &&
+        !__atomic_exchange_n(&user_seen_on_cpu[cpu], true, __ATOMIC_RELAXED)) {
+        o0_serial_puts("OZERO: ring3 thread on cpu=");
+        o0_serial_dec(cpu);
+        o0_serial_puts("\n");
+    }
+
     x86_64_context_switch(&prev->rsp, next->rsp);
 
     /* This CPU resumed us: whatever it retired before the switch has left its
@@ -519,12 +574,20 @@ static void load_balance(void) {
     o0_spin_lock(&runqueues[busiest].lock);
     struct o0_thread *victim = runqueues[busiest].head;
     if (victim != NULL && victim->state == O0_THREAD_READY) {
-        /* Prefer stealing a kernel thread; user threads may have affinity. */
+        /* Prefer a kernel thread. A user thread may move only to a CPU whose
+         * TSS/IST is installed, because enqueue would send it back otherwise. */
         struct o0_thread *t = victim;
         while (t != NULL && t->user) {
             t = t->next_ready;
         }
-        if (t != NULL) victim = t;
+        if (t != NULL) {
+            victim = t;
+        } else if (__atomic_load_n(&o0_cpu_local[least].tss_ready,
+                                    __ATOMIC_ACQUIRE) == 0) {
+            o0_spin_unlock(&runqueues[busiest].lock);
+            o0_irq_restore(irq);
+            return;
+        }
 
         remove_ready_locked(busiest, victim);
         victim->cpu = least;
@@ -542,6 +605,11 @@ static void load_balance(void) {
  * interrupts by itself. */
 void o0_sched_tick(void) {
     uint32_t cpu = cpu_index();
+    __atomic_add_fetch(&cpu_total_ticks[cpu], 1u, __ATOMIC_RELAXED);
+    struct o0_thread *cur = runqueues[cpu].current;
+    if (cur == NULL || cur == idle_for(cpu)) {
+        __atomic_add_fetch(&cpu_idle_ticks[cpu], 1u, __ATOMIC_RELAXED);
+    }
     if (cpu == 0u) {
         ++ticks;
         o0_thread_tick(ticks);
@@ -596,7 +664,8 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
     }
     if (thread->user &&
         __atomic_load_n(&o0_cpu_local[target_cpu].tss_ready, __ATOMIC_ACQUIRE) == 0) {
-        return O0_ENOTSUP;
+        /* The target cannot take a ring-3 thread yet (ADR 0015 test plan 6). */
+        return O0_EBUSY;
     }
 
     o0_irq_state_t irq = o0_irq_save();
@@ -666,6 +735,53 @@ void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
             continue;
         }
         switch_to(next);
+    }
+}
+
+bool o0_sched_cpu_usage(uint32_t cpu, struct o0_cpu_usage *out) {
+    if (cpu >= O0_MAX_CPUS || out == NULL) {
+        return false;
+    }
+    uint64_t total = __atomic_load_n(&cpu_total_ticks[cpu], __ATOMIC_ACQUIRE);
+    uint64_t idle = __atomic_load_n(&cpu_idle_ticks[cpu], __ATOMIC_ACQUIRE);
+    if (idle > total) {
+        idle = total;
+    }
+    out->total_ticks = total;
+    out->idle_ticks = idle;
+    out->busy_permille = total == 0u
+                             ? 0u
+                             : (uint32_t)(((total - idle) * 1000u) / total);
+    out->ready = o0_sched_ready_count_cpu(cpu);
+    out->online = __atomic_load_n(&o0_cpu_local[cpu].online, __ATOMIC_ACQUIRE);
+    return true;
+}
+
+void o0_sched_report_cpu_usage(void) {
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        struct o0_cpu_usage usage;
+        if (!o0_sched_cpu_usage(cpu, &usage)) {
+            continue;
+        }
+        if (usage.online == 0u && usage.total_ticks == 0u) {
+            o0_serial_puts("OZERO: cpu usage cpu=");
+            o0_serial_dec(cpu);
+            o0_serial_puts(" online=0\n");
+            continue;
+        }
+        o0_serial_puts("OZERO: cpu usage cpu=");
+        o0_serial_dec(cpu);
+        o0_serial_puts(" online=");
+        o0_serial_dec(usage.online ? 1u : 0u);
+        o0_serial_puts(" ticks=");
+        o0_serial_dec(usage.total_ticks);
+        o0_serial_puts(" idle=");
+        o0_serial_dec(usage.idle_ticks);
+        o0_serial_puts(" busy=");
+        o0_serial_dec(usage.busy_permille / 10u);
+        o0_serial_puts("% ready=");
+        o0_serial_dec(usage.ready);
+        o0_serial_puts("\n");
     }
 }
 

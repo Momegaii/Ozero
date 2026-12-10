@@ -58,8 +58,10 @@ Ozero today: per-CPU run queues, weighted fair queuing by virtual runtime, migra
 a load-balance pass every 10 ticks from the BSP only. That is closer to Linux's per-CPU model
 than to the Windows 8 shared-group queue. Windows' shared queue exists to make cross-CPU
 selection cheap on 4–64 LP groups; Ozero's `O0_MAX_CPUS` is 4, so the simpler per-CPU design
-stays reasonable. The missing piece is topology awareness (SMT siblings, shared caches) that
-both systems have and Ozero does not.
+stays reasonable. New user threads are placed round robin over online CPUs whose per-CPU
+TSS/IST is installed, and the load balancer may move them; that is the Windows spreading
+rule, without Windows' shared queue. The missing piece is topology awareness (SMT siblings,
+shared caches) that both systems have and Ozero does not.
 
 ## 3. Idle and power management
 
@@ -118,8 +120,10 @@ as the first power win; frequency scaling comes later.
 - Cgroup v1 `cpuacct` (`usage`, `stat`) and v2 `cpu.stat` (`usage_usec`, `user_usec`,
   `system_usec`) add per-group accounting. **[doc]**
 
-Ozero today: only a global tick counter (`o0_sched_ticks()`) and per-CPU ready counts. There is
-no per-CPU busy/idle time and no per-thread CPU time. Both reference systems derive usage from
+Ozero today: per-CPU total and idle tick counters (`cpu_total_ticks`,
+`cpu_idle_ticks` in `kernel/src/sched.c`) with `o0_sched_cpu_usage()` and
+`o0_sched_report_cpu_usage()`, plus `sti; hlt` in the idle paths. There is still
+no per-thread CPU time. Both reference systems derive usage from
 per-CPU idle accounting, which is the smallest useful addition:
 
 1. per-CPU total ticks and idle ticks, incremented in the timer handler on the CPU that owns
@@ -157,7 +161,8 @@ Ordered by cost and by fit with the current tree:
 3. **Topology from CPUID.** Record SMT siblings and cache-sharing masks at boot. Feeds load
    balancing only after the 2-CPU stress crash is fixed.
 4. **Per-CPU TSS/IST (ADR 0015)** before user threads run on APs. This is the real "use all
-   cores" step for a Core 2 Quad; it is already designed and still unimplemented.
+   cores" step for a Core 2 Quad. It is implemented in the tree, and user threads are placed
+   across CPUs; boot evidence on `-smp 2` is still pending.
 5. **ACPI `_CST`-driven C-states.** Large scope; only worth it after idle halting and usage
    accounting exist, and after the physical-boot gate is opened.
 6. **Do not import** Linux's `/proc/stat` layout, Windows' `GetSystemTimes` interface or their

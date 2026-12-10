@@ -174,6 +174,7 @@ static void reset_scheduler(void) {
     thread_tick_calls = 0;
     for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
         o0_cpu_local[i].online = 1;
+        o0_cpu_local[i].tss_ready = 0;
         o0_cpu_local[i].cpu_index = i;
         o0_cpu_local[i].current = 0;
     }
@@ -251,6 +252,14 @@ static void test_tick_and_preemption(void) {
     ASSERT(o0_sched_ticks() == before + 1, "tick counter should advance");
     ASSERT(thread_tick_calls == 1, "sleeper scan should run on every tick");
 
+    /* The idle thread is current here, so this tick counts as idle time. */
+    struct o0_cpu_usage usage;
+    ASSERT(o0_sched_cpu_usage(0, &usage), "usage for CPU0 should be available");
+    ASSERT(usage.total_ticks == 1, "one tick should be accounted");
+    ASSERT(usage.idle_ticks == 1, "an idle tick should be accounted as idle");
+    ASSERT(usage.busy_permille == 0, "an idle tick is not busy time");
+    ASSERT(!o0_sched_cpu_usage(O0_MAX_CPUS, &usage), "out-of-range CPU must fail");
+
     struct o0_thread *runner = make_thread("runner", 0);
     o0_sched_enqueue(runner);
     o0_sched_yield();
@@ -261,6 +270,12 @@ static void test_tick_and_preemption(void) {
     o0_sched_enqueue(urgent);
     o0_sched_tick();
     ASSERT(o0_sched_current() == runner, "preemption is disabled: no switch expected");
+
+    /* A kernel thread was current for that tick, so it counts as busy time. */
+    ASSERT(o0_sched_cpu_usage(0, &usage), "usage for CPU0 should be available");
+    ASSERT(usage.total_ticks == 2, "two ticks should be accounted");
+    ASSERT(usage.idle_ticks == 1, "only the first tick was idle");
+    ASSERT(usage.busy_permille == 500, "half of the ticks should be busy");
 
     /* Preemption on: the higher-priority thread takes over immediately. */
     o0_sched_set_preemption(true);
@@ -313,6 +328,40 @@ static void test_timeslice_rotation(void) {
     PASS();
 }
 
+static void test_user_thread_placement(void) {
+    TEST("user thread placement across CPUs");
+    reset_scheduler();
+
+    /* No CPU has a TSS/IST: a user thread must stay on CPU0. */
+    struct o0_thread *first = make_thread("u0", 0);
+    first->user = true;
+    ASSERT(o0_sched_place_new(first) == 0u,
+           "user thread must stay on CPU0 without tss_ready");
+
+    for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
+        o0_cpu_local[i].tss_ready = 1;
+    }
+    ASSERT(o0_sched_place_new(first) == 0u, "first user thread should take CPU0");
+    struct o0_thread *second = make_thread("u1", 0);
+    second->user = true;
+    struct o0_thread *third = make_thread("u2", 0);
+    third->user = true;
+    ASSERT(o0_sched_place_new(second) == 1u, "second user thread should take CPU1");
+    ASSERT(o0_sched_place_new(third) == 2u, "third user thread should take CPU2");
+
+    /* A kernel thread is not spread: it still starts on CPU0. */
+    struct o0_thread *kernel = make_thread("k", 0);
+    ASSERT(o0_sched_place_new(kernel) == 0u, "kernel thread must stay on CPU0");
+
+    /* A user thread may not migrate to a CPU without a TSS/IST. */
+    o0_cpu_local[3].tss_ready = 0;
+    second->cpu = 0;
+    o0_sched_enqueue(second);
+    ASSERT(o0_thread_migrate(second, 3) == O0_EBUSY,
+           "migration to a CPU without tss_ready must be refused");
+    PASS();
+}
+
 int main(void) {
     printf("Ozero scheduler unit tests\n\n");
 
@@ -322,6 +371,7 @@ int main(void) {
     test_per_cpu_migration();
     test_tick_and_preemption();
     test_timeslice_rotation();
+    test_user_thread_placement();
 
     printf("\n%d test(s) run, %d failure(s)\n", tests_run, failures);
     return failures == 0 ? 0 : 1;

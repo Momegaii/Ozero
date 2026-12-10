@@ -169,6 +169,8 @@ if [[ "$SMP" -gt 1 ]]; then
     required_markers+=("OZERO: tlb shootdown full OK")
     required_markers+=("OZERO: smp scheduling OK cpus=")
     required_markers+=("OZERO: smp user churn OK processes=16")
+    # ADR 0015 item 5: a ring-3 thread must actually run on a non-boot CPU.
+    required_markers+=("OZERO: ring3 thread on cpu=1")
 fi
 
 if [[ "$LOCK_ORDER" == "1" ]]; then

@@ -6,8 +6,9 @@
  * IDT and local APIC before marking the slot online.
  *
  * APs run their own scheduler loop after setup. They service TLB-shootdown
- * and reschedule IPIs and pick kernel threads from their per-CPU runqueue;
- * user threads remain pinned to the BSP until per-CPU TSS/IST exists.
+ * and reschedule IPIs and pick threads from their per-CPU runqueue. Because
+ * each CPU installs its own TSS/IST before it is marked online, a user thread
+ * may run on any online CPU; new user threads are spread across them.
  */
 
 #include <stdbool.h>

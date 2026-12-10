@@ -1992,6 +1992,7 @@ void kmain(void) {
     report_memory_map();
     stage3_demo();
     wave2_demo();
+    o0_sched_report_cpu_usage();
 
     /* Stage 6.4-6.8 desktop integration. The compositor loop runs as its own
      * kernel thread so the scheduler still starts and every Stage 3-6 boot

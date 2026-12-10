@@ -396,7 +396,9 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     thread->wake_tick = 0;
     thread->exit_status = 0;
     thread->id = next_thread_id++;
-    thread->cpu = 0;
+    /* A user thread spreads to the next CPU that can take one; a kernel thread
+     * starts on the boot processor. */
+    thread->cpu = o0_sched_place_new(thread);
     thread->state = O0_THREAD_READY;
     thread->block_reason = O0_BLOCK_NONE;
     thread->timeslice = 5;

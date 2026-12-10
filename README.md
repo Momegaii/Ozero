@@ -98,6 +98,7 @@ Boot log markers (in order):
 | `OZERO: PIC remapped to vectors 32-47` | Legacy IRQ routing enabled |
 | `OZERO: interrupt delivery=lapic-extint` | 8259 output delivered through LAPIC LINT0 ExtINT (or `pic-legacy` where no APIC exists) |
 | `OZERO: scheduler initialised` | Scheduler ready (no threads yet) |
+| `OZERO: cpu usage cpu=<n> online=<0/1> ticks=<n> idle=<n> busy=<n>% ready=<n>` | One line per CPU slot: ticks that CPU took, how many were idle, and the resulting busy share |
 | `OZERO: timer IRQ enabled at 100 Hz` | PIT tick feeding the scheduler |
 | `OZERO: heap OK total=<bytes> live=<n>` | Slab self-test passed |
 | `OZERO: address spaces OK` | Map/protect/unmap self-test passed |
@@ -121,6 +122,7 @@ Boot log markers (in order):
 | `OZERO: user fault contained vector=…` | A ring-3 fault was contained and the process killed |
 | `OZERO: syscall bad pointer rejected` | Bad user pointer returned `-EFAULT` instead of faulting the kernel |
 | `OZERO: user churn OK processes=16` | Sixteen spawn/join cycles returned PMM free bytes to baseline |
+| `OZERO: ring3 thread on cpu=<n>` | First ring-3 thread that ran on that CPU (once per CPU slot) |
 
 On exception, `OZERO: EXCEPTION vector=<n> error=<e> rip=<r>` is printed.
 For page faults (vector 14), `cr2=<a>` and the fault type
