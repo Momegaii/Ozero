@@ -220,6 +220,15 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   `storage (ahci, smp=2)` (17/18 jobs). `charge`, `uncharge`, `split` and the
   snapshot now use compare-exchange on `used`. This failure never appears in
   the evidence before the placement change, so it is treated as a regression.
+- **Green `main` on `4061b72`:** CI run 48563555079, **18/18 jobs success**.
+  All six `-smp 2` cells print `OZERO: ring3 thread on cpu=0` and
+  `OZERO: ring3 thread on cpu=1`, `OZERO: spawn syscall OK`, and
+  `OZERO: wave3 done spawner status=0`. The `spawn failed at=` line that also
+  appears is the expected negative test with a forged image handle
+  (`st=0x3`, `O0_EINVAL`). Host: `make kernel` exit 0, `make test` exit 0.
+- **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
+  fixed. It did not appear in run 48563555079, but it appeared in 4 earlier
+  runs, so treat it as live until a long stress pass is clean.
 
 ## Open items
 
