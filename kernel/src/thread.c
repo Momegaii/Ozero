@@ -18,6 +18,7 @@
 #include "ozero/object.h"
 #include "ozero/mm.h"
 #include "ozero/status.h"
+#include "ozero/sync.h"
 #include "ozero/thread.h"
 #include "ozero/types.h"
 #include "ozero/uapi.h"
@@ -30,6 +31,12 @@ static struct o0_thread thread_table[O0_MAX_THREADS];
 static struct o0_process process_table[O0_MAX_PROCESSES];
 static uint32_t next_thread_id = 1;
 static uint32_t next_pid = 1;
+
+/* A user thread may run on any CPU now, and a ring-3 thread can create threads
+ * and processes. The thread and process tables are plain arrays, so the scan
+ * for a free slot and the id counter must be exclusive: without this lock two
+ * CPUs can take the same slot and run two threads on one kernel stack. */
+static o0_spinlock_t table_lock = O0_SPINLOCK_INIT;
 static bool thread_system_ready;
 
 /* Entry point for a fresh thread: interrupts are still disabled by the context
@@ -87,6 +94,35 @@ bool o0_thread_init_system(void) {
     next_pid = 1;
     thread_system_ready = true;
     return true;
+}
+
+/* Takes the table lock and claims the slot as READY before it releases it, so
+ * no other CPU can pick the same slot while this one initialises it. */
+static struct o0_thread *claim_thread_slot(struct o0_process *proc) {
+    o0_irq_state_t irq = o0_irq_save();
+    o0_spin_lock(&table_lock);
+    struct o0_thread *thread = o0_thread_alloc_slot();
+    if (thread != NULL) {
+        thread->id = next_thread_id++;
+        thread->state = O0_THREAD_READY;
+        if (proc != NULL) {
+            ++proc->thread_count;
+        }
+    }
+    o0_spin_unlock(&table_lock);
+    o0_irq_restore(irq);
+    return thread;
+}
+
+static void release_thread_slot(struct o0_thread *thread) {
+    if (thread == NULL) {
+        return;
+    }
+    o0_irq_state_t irq = o0_irq_save();
+    o0_spin_lock(&table_lock);
+    o0_thread_release_slot(thread);
+    o0_spin_unlock(&table_lock);
+    o0_irq_restore(irq);
 }
 
 struct o0_thread *o0_thread_alloc_slot(void) {
@@ -239,17 +275,24 @@ O0_NODISCARD o0_status o0_process_create(const char *name, o0_as_t *as,
         return O0_ENOMEM;
     }
     struct o0_process *proc = NULL;
+    o0_irq_state_t table_irq = o0_irq_save();
+    o0_spin_lock(&table_lock);
     for (size_t i = 0; i < O0_MAX_PROCESSES; ++i) {
         if (!process_table[i].in_use) {
             proc = &process_table[i];
+            /* Claim the slot here: the initialisation below runs with the lock
+             * released, and a second CPU must not pick the same slot. */
+            proc->in_use = true;
+            proc->pid = next_pid++;
             break;
         }
     }
+    o0_spin_unlock(&table_lock);
+    o0_irq_restore(table_irq);
     if (proc == NULL) {
         return O0_ENOMEM;
     }
 
-    proc->pid = next_pid++;
     proc->as = as != NULL ? as : o0_as_kernel();
     proc->user = false;
     proc->thread_count = 0;
@@ -262,6 +305,7 @@ O0_NODISCARD o0_status o0_process_create(const char *name, o0_as_t *as,
                                          process_obj_destroy);
     if (st != O0_OK) {
         proc->budget = NULL;
+        proc->in_use = false;
         o0_object_unref(&use_budget->obj);
         return st;
     }
@@ -281,7 +325,6 @@ O0_NODISCARD o0_status o0_process_create(const char *name, o0_as_t *as,
     }
     proc->bootstrap_handle = budget_handle;
 
-    proc->in_use = true;
     copy_name(proc->name, sizeof(proc->name), name);
     *out = proc;
     return O0_OK;
@@ -337,7 +380,7 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
         return O0_EINVAL;
     }
 
-    struct o0_thread *thread = o0_thread_alloc_slot();
+    struct o0_thread *thread = claim_thread_slot(proc);
     if (thread == NULL) {
         return O0_ENOMEM;
     }
@@ -357,6 +400,14 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     o0_vaddr_t stack = 0;
     o0_status st = o0_kstack_alloc(stack_pages, budget, &stack);
     if (st != O0_OK) {
+        if (proc != NULL && proc->thread_count > 0) {
+            o0_irq_state_t count_irq = o0_irq_save();
+            o0_spin_lock(&table_lock);
+            --proc->thread_count;
+            o0_spin_unlock(&table_lock);
+            o0_irq_restore(count_irq);
+        }
+        release_thread_slot(thread);
         return st;
     }
     size_t stack_size = stack_pages << O0_PAGE_SHIFT;
@@ -395,7 +446,6 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     thread->detached = (attr->flags & O0_THREAD_FLAG_DETACHED) != 0;
     thread->wake_tick = 0;
     thread->exit_status = 0;
-    thread->id = next_thread_id++;
     /* A user thread spreads to the next CPU that can take one; a kernel thread
      * starts on the boot processor. */
     thread->cpu = o0_sched_place_new(thread);
@@ -414,10 +464,6 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     thread->weight = 1024; /* default weight for nice=0 */
     copy_name(thread->name, sizeof(thread->name),
               attr->name != NULL ? attr->name : "thread");
-
-    if (proc != NULL) {
-        ++proc->thread_count;
-    }
 
     o0_sched_enqueue(thread);
     if (out != NULL) {
@@ -441,11 +487,19 @@ void o0_thread_free_resources(struct o0_thread *thread) {
         thread->kernel_stack_top = 0;
     }
     thread->proc = NULL;
+    bool destroy_proc = false;
     if (proc != NULL) {
+        o0_irq_state_t count_irq = o0_irq_save();
+        o0_spin_lock(&table_lock);
         if (proc->thread_count > 0) {
             --proc->thread_count;
         }
-        if (proc->thread_count == 0) {
+        destroy_proc = proc->thread_count == 0;
+        o0_spin_unlock(&table_lock);
+        o0_irq_restore(count_irq);
+        /* Destroy outside the lock: it releases handles, address spaces and
+         * budgets, which take their own locks. */
+        if (destroy_proc) {
             o0_process_destroy(proc);
         }
     }
@@ -465,7 +519,7 @@ void o0_thread_reap_detached(void) {
             continue;
         }
         o0_thread_free_resources(thread);
-        o0_thread_release_slot(thread);
+        release_thread_slot(thread);
     }
 }
 
@@ -591,7 +645,7 @@ o0_status o0_thread_join(o0_thread_t *thread, int *status) {
     }
 
     o0_thread_free_resources(thread);
-    o0_thread_release_slot(thread);
+    release_thread_slot(thread);
     return O0_OK;
 }
 

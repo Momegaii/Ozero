@@ -201,6 +201,17 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   long-standing intermittent fault and not caused by the user-thread spread.
   It is not fixed yet; it needs a focused pass with the register value at the
   fault and a kernel build that can be symbolized from the CI log.
+- **Fix on `main` after that run: one lock for the thread and process tables.**
+  `o0_thread_alloc_slot()` and the process-table scan were plain array walks
+  with no lock, and `next_thread_id`, `next_pid` and `proc->thread_count` were
+  unsynchronized. That was safe only while ring-3 threads ran on one CPU. Now a
+  ring-3 thread on CPU 1 can create threads and processes at the same time as
+  CPU 0, so two CPUs could take the same slot and run two threads on one kernel
+  stack. `kernel/src/thread.c` now scans and claims a slot, takes the next id
+  and changes `thread_count` under one interrupt-safe spinlock, and the slot is
+  reset under the same lock. Run 48555984302 showed the effect without the fix:
+  `PANIC: spawner did not exit with status 0` in the `nvme` and `virtio`
+  storage cells, and the lock-order cell stopped after `ipc client`.
 
 ## Open items
 
