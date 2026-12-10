@@ -284,6 +284,17 @@ static int64_t sys_memory_map(uint64_t memory_handle, uint64_t vaddr, uint64_t l
     return ret_status(st);
 }
 
+/* A failed spawn is silent today: the user program only exits 1, so the log
+ * cannot say which step failed. Print the step and status for the boot log. */
+static int64_t spawn_failure(const char *where, o0_status st) {
+    o0_serial_puts("OZERO: spawn failed at=");
+    o0_serial_puts(where);
+    o0_serial_puts(" st=");
+    o0_serial_hex((uint64_t)(uint32_t)st);
+    o0_serial_puts("\n");
+    return o0_uapi_error_from_status(st);
+}
+
 static int64_t sys_process_spawn(uint64_t memory_handle, uint64_t budget_handle,
                                  const struct o0_uapi_handle_xfer *user_xfers,
                                  uint32_t nxfers) {
@@ -295,23 +306,23 @@ static int64_t sys_process_spawn(uint64_t memory_handle, uint64_t budget_handle,
         return O0_UE_INVAL;
     }
     struct o0_object *image_object = NULL;
-    o0_status st = o0_handle_lookup(proc->handles, memory_handle, O0_OBJ_MEMORY,
+    o0_status     st = o0_handle_lookup(proc->handles, memory_handle, O0_OBJ_MEMORY,
                                     O0_RIGHT_READ | O0_RIGHT_MAP, &image_object);
     if (st != O0_OK) {
-        return o0_uapi_error_from_status(st);
+        return spawn_failure("image-handle", st);
     }
     struct o0_object *budget_object = NULL;
     st = o0_handle_lookup(proc->handles, budget_handle, O0_OBJ_BUDGET,
                           O0_RIGHT_SPLIT, &budget_object);
     if (st != O0_OK) {
-        return o0_uapi_error_from_status(st);
+        return spawn_failure("budget-handle", st);
     }
 
     struct o0_uapi_handle_xfer xfers[8];
     if (nxfers != 0) {
         st = o0_copy_from_user(xfers, user_xfers, nxfers * sizeof(xfers[0]));
         if (st != O0_OK) {
-            return o0_uapi_error_from_status(st);
+            return spawn_failure("copy-xfers", st);
         }
     }
 
@@ -375,7 +386,7 @@ rollback:
             o0_object_unref(objects[i]);
         }
     }
-    return o0_uapi_error_from_status(st);
+    return spawn_failure("build", st);
 }
 
 static o0_status syscall_copy_path(char *path, const char *user_path,
