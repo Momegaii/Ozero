@@ -234,9 +234,13 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   interrupts off. That is enough only when the child runs on the same CPU; a
   child placed on CPU 1 could run before its handles existed. `kernel/src/user.c`
   now installs the grants first and creates the thread last.
+- **Green `main` on `8162d1a`:** CI run 48567456319, **18/18 jobs success**.
+  All six `-smp 2` cells print `ring3 thread on cpu=0`, `ring3 thread on cpu=1`,
+  `spawn syscall OK`, `wave3 done spawner status=0`, and have no `EXCEPTION`
+  line. This run covers the table lock, the atomic budget and the spawn order.
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
-  fixed. It did not appear in run 48563555079, but it appeared in 4 earlier
-  runs, so treat it as live until a long stress pass is clean.
+  fixed. It did not appear in runs 48563555079 or 48567456319, but it appeared
+  in 4 earlier runs, so treat it as live until a long stress pass is clean.
 
 ## Open items
 
