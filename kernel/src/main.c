@@ -207,6 +207,20 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
     }
     o0_serial_puts(" cs=");
     o0_serial_hex(frame->cs);
+    o0_serial_puts(" r12=");
+    o0_serial_hex(frame->r12);
+    o0_serial_puts(" r13=");
+    o0_serial_hex(frame->r13);
+    o0_serial_puts(" r14=");
+    o0_serial_hex(frame->r14);
+    o0_serial_puts(" rbp=");
+    o0_serial_hex(frame->rbp);
+    {
+        uint64_t rsp;
+        __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+        o0_serial_puts(" rsp=");
+        o0_serial_hex(rsp);
+    }
     o0_serial_puts(" rflags=");
     o0_serial_hex(frame->rflags);
     o0_serial_puts(" cpu=");
