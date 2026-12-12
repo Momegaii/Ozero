@@ -278,6 +278,26 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   which Ozero does not have. A CPUID-only guess is unsafe, so idle stays
   `sti; hlt` and no frequency control is attempted. Physical hardware is still
   untested; `-smp 4` proves CPU 2 and CPU 3 only in QEMU.
+- **Red run 48987171634 on `7ffa9e8` (docs only, 20/24 jobs).** The code is
+  identical to green run 48985897950, so these are intermittent races, not a
+  result of the docs commit. Red cells: `boot (bios, Haswell-v1, smp=2)` has no
+  serial log at all (the job failed before the boot step), `boot (bios, qemu64,
+  smp=2)` stops after `ipc client`, `boot (uefi, qemu64, smp=2)` hits the fault
+  below, and `boot (uefi, Haswell-v1, smp=4)` panics with
+  `PANIC: wave3 detached child did not exit` after `wave3 done spawner status=0`.
+  That last panic is a new open item: `wave3_wait_threads()` gives a detached
+  child 3 seconds of ticks to be reaped, and the child did not exit in that
+  window on a 4-CPU boot. Cause is not known; the deadline was not changed.
+- **Fault evidence from run 48987171634:** the new symbolization step worked.
+  `boot (uefi, qemu64, smp=2)` reported
+  `EXCEPTION vector=14 ... rip=0xffffffff800077f7 cr2=0x6 ... r12=0xffffffff8008c27c
+  r13=0x6`, and the published `addr2line`/`objdump` names
+  `o0_sched_publish_deferred+0x67` with the instruction `mov edx,DWORD PTR [r13+0x0]`.
+  So the fault is a read of address 6, and `r13` holds 6 where the code expects a
+  run-queue field address. That is the first fault report that names the
+  instruction and a concrete bad address. It still does not name the write that
+  puts 6 in `r13`; that is the next step, now possible from the published
+  disassembly.
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
   fixed. It did not appear in runs 48563555079 or 48567456319, but it appeared
   in 5 runs now, so treat it as live until a long stress pass is clean. Run
