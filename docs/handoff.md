@@ -254,8 +254,11 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   so two lines could mix. `kernel/src/serial.c` now keeps one line buffer per
   CPU and writes the line to the port in one locked burst when its newline
   arrives; `o0_serial_flush()` writes a pending partial line (called before a
-  halt). Host: `make kernel` exit 0, `make test` exit 0. Boot proof of the fix
-  is the next CI run.
+  halt). Host: `make kernel` exit 0, `make test` exit 0. Boot proof: CI run
+  48980400977 on `104aa63` is **18/18 jobs success**. None of the 16 boot logs
+  has a line with two `OZERO:` prefixes, every cell prints
+  `OZERO: wave3 done spawner status=0` as one line, the eight `-smp 2` cells
+  print `OZERO: ring3 thread on cpu=1`, and no log has an `EXCEPTION` line.
   The second red cell was `boot (bios, Haswell-v1, smp=1)`, which hit the open
   `#GP` below. Both cells are intermittent.
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
