@@ -173,8 +173,9 @@ serial lines.
 Windows 8.1 spreads a process's threads across processors. Ozero now does the
 same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
 
-- `o0_sched_place_new()` gives each new user thread the next online CPU whose
-  TSS/IST is installed, round robin. Kernel threads still start on CPU 0.
+- `o0_sched_place_new()` gives each new user thread the online CPU whose
+  TSS/IST is installed and whose ready queue is the shortest; a cursor breaks
+  ties in round-robin order (ADR 0025). Kernel threads still start on CPU 0.
 - `o0_thread_create()` uses it, so a spawned process no longer starts pinned to
   the boot processor.
 - The periodic load balancer may move a user thread too, but only to a CPU with
@@ -182,8 +183,8 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   (ADR 0015 test plan item 6).
 - `OZERO: ring3 thread on cpu=N` prints once per CPU slot when a ring-3 thread
   actually starts there.
-- Host evidence: `make test` checks the round robin, the CPU-0 fallback and the
-  `O0_EBUSY` refusal.
+- Host evidence: `make test` checks the least-busy pick, the round-robin
+  tie-break, the CPU-0 fallback and the `O0_EBUSY` refusal.
 - Boot evidence: CI run 48549929604 on `bca2b92` is green. All six `-smp 2`
   cells (BIOS and UEFI, qemu64, Haswell-v1 and max CPUs) print
   `OZERO: ring3 thread on cpu=0` and `OZERO: ring3 thread on cpu=1`, and still
@@ -238,14 +239,25 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   All six `-smp 2` cells print `ring3 thread on cpu=0`, `ring3 thread on cpu=1`,
   `spawn syscall OK`, `wave3 done spawner status=0`, and have no `EXCEPTION`
   line. This run covers the table lock, the atomic budget and the spawn order.
+- **Boot evidence for load-aware placement (ADR 0025):** run 48608018156 on
+  `d4b5ed4` has 17 of 18 jobs green. Nine multi-CPU cells print
+  `OZERO: ring3 thread on cpu=1` with no `EXCEPTION` line: the six
+  `bios`/`uefi` × `qemu64`/`Haswell-v1`/`max` `-smp 2` cells, and the three
+  `-smp 2` storage cells. All `-smp 1` cells print `cpu=0` only. The only red
+  job is `lock-order-boot`, from the open fault below.
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
   fixed. It did not appear in runs 48563555079 or 48567456319, but it appeared
-  in 4 earlier runs, so treat it as live until a long stress pass is clean.
-  Run 48568700371 hit it again in `boot (bios, Haswell-v1, smp=1)` with
-  `rip=0xffffffff800073d0`, a 1-CPU boot where no user thread can move. The
-  saved `rsp` was `0xffff80001ff967f8` while the current thread's kernel stack
-  top was `0xffff90003700f000`, so the frame was likely taken on an IST stack.
-  The next step is to print the general registers in the fault report.
+  in 5 runs now, so treat it as live until a long stress pass is clean. Run
+  48608018156 hit it in `lock-order-boot` with
+  `EXCEPTION vector=13 error=0x0 rip=0xffffffff80007590 ... cpu=0
+  thread=usertest id=3 state=2`. The register dump places `r12` at
+  `0xffffffff8008ae5c`, which is `runqueues[0] + 0x5c`, the `deferred_tail`
+  field, and `r13=0x6`. A plain aligned read of that kernel field cannot raise
+  `#GP(0)`, so the saved `rip` may belong to the interrupted instruction, not to
+  a bad address. The fault frame sits at `rsp=0xffff80001ff96740`, while the
+  reported current thread's kernel stack top is `0xffff900013c0f000`; the frame
+  is therefore on another stack. The next step is a check of `TSS.RSP0` and the
+  kernel stack in use at the fault, not another placement change.
 
 ## Open items
 
@@ -256,7 +268,12 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
 - More than 2 CPUs: the `-smp 2` cells prove CPU 1, not CPU 2 or 3. Physical
   Core 2 Quad hardware is still unproven.
 - Stage 7–10: PE loader completion, Windows user-mode ABI, graphics compatibility, modern hardware expansion.
-- ADR 0025 proposes going beyond the 8.1 reference: load-aware placement of new ring-3 threads (least busy online CPU with `tss_ready`), instead of pure round robin. Status: Proposed. Not implemented. Open question: run-queue depth vs busy share.
+- CPU reference comparison. `docs/research/cpu-hardware-windows81-and-linux.md`
+  now records the state of every CPU item against the Windows 8.1 reference
+  (done, beyond, gap), and ADR 0025 is Accepted: load-aware placement of new
+  ring-3 threads (least busy online CPU with `tss_ready`) instead of pure round
+  robin. Next CPU gaps: topology (SMT, shared cache), per-thread CPU time,
+  C-states, and a `-smp 4` boot.
 - QEMU `sendkey` does not generate observable PS/2 keyboard events; manual testing with `-usb -usbdevice keyboard -display sdl` required for full input acceptance.
 
 ## Rules that stay in force

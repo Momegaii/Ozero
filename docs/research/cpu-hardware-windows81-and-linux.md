@@ -1,7 +1,8 @@
 # CPU hardware handling: Windows 8.1 and Linux as references
 
-Status: **Research only. No implementation. No hardware validation.**
-Last updated: 2026-12-09
+Status: **Reference.** The research is complete. It is not a design decision: ADR 0025
+records the CPU placement decision. No hardware validation exists for any boot claim.
+Last updated: 2026-12-12
 Scope: how Windows 8.1 and Linux bring up, schedule, power-manage and account for
 x86 CPU hardware, and what Ozero can learn from each for Intel Core 2 Duo/Quad-era
 machines.
@@ -58,10 +59,12 @@ Ozero today: per-CPU run queues, weighted fair queuing by virtual runtime, migra
 a load-balance pass every 10 ticks from the BSP only. That is closer to Linux's per-CPU model
 than to the Windows 8 shared-group queue. Windows' shared queue exists to make cross-CPU
 selection cheap on 4–64 LP groups; Ozero's `O0_MAX_CPUS` is 4, so the simpler per-CPU design
-stays reasonable. New user threads are placed round robin over online CPUs whose per-CPU
-TSS/IST is installed, and the load balancer may move them; that is the Windows spreading
-rule, without Windows' shared queue. The missing piece is topology awareness (SMT siblings,
-shared caches) that both systems have and Ozero does not.
+stays reasonable. New user threads go to the online CPU with an installed per-CPU TSS/IST
+and the fewest ready threads; a cursor breaks ties (ADR 0025). That is the Windows spreading
+rule with a load-aware pick, so it goes beyond the 8.1 round robin, without Windows' shared
+queue. The load balancer may move a ready user thread later, but only to a CPU with
+`tss_ready` set. The missing piece is topology awareness (SMT siblings, shared caches) that
+both systems have and Ozero does not.
 
 ## 3. Idle and power management
 
@@ -122,9 +125,10 @@ as the first power win; frequency scaling comes later.
 
 Ozero today: per-CPU total and idle tick counters (`cpu_total_ticks`,
 `cpu_idle_ticks` in `kernel/src/sched.c`) with `o0_sched_cpu_usage()` and
-`o0_sched_report_cpu_usage()`, plus `sti; hlt` in the idle paths. There is still
-no per-thread CPU time. Both reference systems derive usage from
-per-CPU idle accounting, which is the smallest useful addition:
+`o0_sched_report_cpu_usage()`, plus `sti; hlt` in the idle paths. These are
+implemented (P1, 2026-12-11). There is still no per-thread CPU time. Both
+reference systems derive usage from per-CPU idle accounting, which is the
+smallest useful addition, and Ozero now uses that rule:
 
 1. per-CPU total ticks and idle ticks, incremented in the timer handler on the CPU that owns
    the tick (no cross-CPU lock needed);
@@ -149,27 +153,59 @@ Conclusion for hardware support: the Core 2 family is not a special case for eit
 system, and it is not a special case for Ozero's current feature choices. The gaps are usage
 visibility and power, not compatibility.
 
-## 6. What Ozero should consider (proposals, not decisions)
+## 6. Ozero's position against this reference
 
-Ordered by cost and by fit with the current tree:
+Ordered by cost and by fit with the current tree. Each item records its state
+on `main` after commit `d4b5ed4` (2026-12-12). Only ADR 0025 is a decision;
+the other items are still proposals.
 
-1. **Per-CPU busy/idle tick accounting.** Two counters per CPU, updated in `o0_sched_tick()`
-   by the owning CPU, read with atomics. Gives per-CPU usage for the status path and for a
-   future debug syscall. Low risk, no ABI change, no new hardware assumption.
-2. **Halt in the idle loop.** `hlt` in `o0_cpu_idle()` after the run queue is found empty.
-   Both reference systems do this first. Needs care with the timer wake-up path.
-3. **Topology from CPUID.** Record SMT siblings and cache-sharing masks at boot. Feeds load
-   balancing only after the 2-CPU stress crash is fixed.
-4. **Per-CPU TSS/IST (ADR 0015)** before user threads run on APs. This is the real "use all
-   cores" step for a Core 2 Quad. It is implemented in the tree; user threads are placed
-   across CPUs, and CI run 48549929604 shows a ring-3 thread on CPU 1 in every `-smp 2` cell.
-5. **ACPI `_CST`-driven C-states.** Large scope; only worth it after idle halting and usage
-   accounting exist, and after the physical-boot gate is opened.
+1. **Per-CPU busy/idle tick accounting. [done, P1]** Two counters per CPU, updated in
+   `o0_sched_tick()` by the owning CPU, read with atomics. Gives per-CPU usage for the status
+   path and for a future debug syscall. Low risk, no ABI change, no new hardware assumption.
+   Host-tested (`tests/sched_test.c`). The serial report exists; no boot log has been read
+   for the new lines yet.
+2. **Halt in the idle loop. [done]** `hlt` runs in `o0_cpu_idle()` and in the AP idle loop.
+   Both reference systems do this first.
+3. **Topology from CPUID. [open]** Record SMT siblings and cache-sharing masks at boot.
+   Feeds load balancing. Not started.
+4. **Per-CPU TSS/IST (ADR 0015). [done, P2]** This is the real "use all
+   cores" step for a Core 2 Quad. User threads are placed across CPUs. CI run 48608018156
+   on `d4b5ed4` shows `OZERO: ring3 thread on cpu=1` in every `-smp 2` cell, with the
+   concurrency stress complete and no exception.
+5. **ACPI `_CST`-driven C-states. [open]** Large scope; only worth it after idle halting and
+   usage accounting exist, and after the physical-boot gate is opened. Both now exist, but
+   no power measurement exists, so the gate stays closed.
 6. **Do not import** Linux's `/proc/stat` layout, Windows' `GetSystemTimes` interface or their
    scheduler structures. Ozero should expose its own accounting interface; the compatibility
-   layers, when they exist, translate.
+   layers, when they exist, translate. **[rule, kept]**
 
-## 7. Open questions
+## 7. Comparison summary: Windows 8.1 and Ozero today
+
+State of Ozero at commit `d4b5ed4` (2026-12-12). "Equal" means Ozero does the
+same job by its own design. "Beyond" means Ozero adds a rule the reference does
+not have. "Gap" means Ozero has no equivalent yet.
+
+| Area | Windows 8.1 | Ozero | State |
+|---|---|---|---|
+| AP wake | HAL sends INIT-SIPI-SIPI | Limine hands over the APs; Ozero does not send INIT or SIPI | equal in effect, different boot protocol |
+| Per-CPU state | Per-processor control block and TSS | Per-CPU GDT image, TSS, IST stacks, `o0_cpu_local` | equal |
+| Ready queues | Shared queue per processor group, per-CPU for pinned threads | One run queue per CPU, weighted fair queuing by virtual runtime | equal by design (Ozero has at most 4 CPUs) |
+| Which CPU takes a new thread | Round robin over processors | Least busy ready queue, round-robin tie-break | **beyond** |
+| Migration | Balancer pulls work | Balance pass every 10 ticks from the BSP; `O0_EBUSY` when the target has no TSS/IST | equal in intent, simpler rule |
+| Idle | C-states through the power manager | `sti; hlt` on every CPU | gap (power) |
+| Frequency control | P-states through the power manager | None | gap |
+| CPU usage | Per-processor idle, kernel and user time; `% Processor Utility` | Per-CPU total and idle ticks, busy share in 1/1000 | equal for per-CPU; no per-thread time |
+| Topology | Processor groups, core and cache sharing | None | gap |
+| Time source | TSC where trusted; not the scheduler clock | PIT-calibrated LAPIC timer; no TSC use | equal for old hardware |
+| More than 4 CPUs | 64 logical processors per group | `O0_MAX_CPUS` = 4 | gap, documented |
+| Physical proof | Runs on the target machine | QEMU only; `-smp 2` proves CPU 1 alone | gap |
+
+What Ozero does better than the 8.1 reference today: it picks the least busy
+eligible CPU for a new ring-3 thread, and it refuses a migration to a CPU that
+cannot take a ring-3 thread (`O0_EBUSY`) instead of retrying it silently. Both
+are Ozero rules. Neither copies a Windows interface.
+
+## 8. Open questions
 
 - Windows 8.1's exact AP wake sequence is not documented; the sources above describe the
   Windows 10 HAL. Treat the 8.1 detail as inferred.
@@ -178,8 +214,12 @@ Ordered by cost and by fit with the current tree:
   described here matches v6.18.
 - Ozero has no measurement of idle power or wake latency, so no claim about C-state benefit
   can be made.
+- Ozero has no benchmark that compares load-aware placement with the 8.1 round robin on the
+  same boot. The new rule is a design choice, not a measured win.
+- Ozero has no boot with `-smp 4`. CPU 2 and CPU 3 are untested, so the "all CPUs" claim
+  stops at CPU 1.
 
-## 8. Sources
+## 9. Sources
 
 Windows:
 
