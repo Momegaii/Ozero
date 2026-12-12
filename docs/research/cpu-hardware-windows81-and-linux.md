@@ -156,8 +156,8 @@ visibility and power, not compatibility.
 ## 6. Ozero's position against this reference
 
 Ordered by cost and by fit with the current tree. Each item records its state
-on `main` after commit `d4b5ed4` (2026-12-12). Only ADR 0025 is a decision;
-the other items are still proposals.
+on `main` after commit `466e0d8` (2026-12-12). Only ADR 0025 and its amendment
+are decisions; the other items are still proposals.
 
 1. **Per-CPU busy/idle tick accounting. [done, P1]** Two counters per CPU, updated in
    `o0_sched_tick()` by the owning CPU, read with atomics. Gives per-CPU usage for the status
@@ -166,22 +166,37 @@ the other items are still proposals.
    for the new lines yet.
 2. **Halt in the idle loop. [done]** `hlt` runs in `o0_cpu_idle()` and in the AP idle loop.
    Both reference systems do this first.
-3. **Topology from CPUID. [open]** Record SMT siblings and cache-sharing masks at boot.
-   Feeds load balancing. Not started.
+3. **Topology from CPUID. [done]** The boot processor reads leaf 0xB, then leaf 4,
+   then leaf 1, and records threads per core, cores per package and the package and
+   core of every CPU slot. `OZERO: cpu topology` prints one line per online CPU.
+   `o0_cpu_share_core()` tells an SMT sibling from a separate core. The new-thread
+   placement uses it as a tie-break, so two threads do not share a core while
+   another core is idle (ADR 0025 amendment). Cache-sharing masks are not recorded
+   yet; leaf 4 gives cache size and level, not a sharing mask usable by the
+   balancer.
 4. **Per-CPU TSS/IST (ADR 0015). [done, P2]** This is the real "use all
    cores" step for a Core 2 Quad. User threads are placed across CPUs. CI run 48608018156
    on `d4b5ed4` shows `OZERO: ring3 thread on cpu=1` in every `-smp 2` cell, with the
    concurrency stress complete and no exception.
-5. **ACPI `_CST`-driven C-states. [open]** Large scope; only worth it after idle halting and
-   usage accounting exist, and after the physical-boot gate is opened. Both now exist, but
-   no power measurement exists, so the gate stays closed.
-6. **Do not import** Linux's `/proc/stat` layout, Windows' `GetSystemTimes` interface or their
+5. **Per-thread CPU time. [done]** Each thread counts the scheduler ticks it was
+   current, written only by the CPU that took the tick. `o0_thread_cpu_ticks()`
+   reads one thread and `OZERO: thread usage` prints every thread with time. This
+   is the Ozero-native form of `GetThreadTimes`; no Windows call is imported.
+6. **ACPI `_CST`-driven C-states. [open]** Blocked on an ACPI AML path: the
+   `_CST` package names the C-state type, latency and MWAIT hint, and the OS must
+   not enter a state that ACPI did not offer. Ozero has no AML namespace walker, so
+   a CPUID-only MWAIT guess would be unsafe and is not used. Low-power idle stays
+   `sti; hlt` until that path exists.
+7. **P-states. [open]** Blocked on the same AML path: `_PSS` gives the supported
+   states and `_PCT` the control register. Writing `IA32_PERF_CTL` without that
+   table would be a guess. No frequency scaling is claimed or attempted.
+8. **Do not import** Linux's `/proc/stat` layout, Windows' `GetSystemTimes` interface or their
    scheduler structures. Ozero should expose its own accounting interface; the compatibility
    layers, when they exist, translate. **[rule, kept]**
 
 ## 7. Comparison summary: Windows 8.1 and Ozero today
 
-State of Ozero at commit `d4b5ed4` (2026-12-12). "Equal" means Ozero does the
+State of Ozero at commit `466e0d8` (2026-12-12). "Equal" means Ozero does the
 same job by its own design. "Beyond" means Ozero adds a rule the reference does
 not have. "Gap" means Ozero has no equivalent yet.
 
@@ -194,11 +209,11 @@ not have. "Gap" means Ozero has no equivalent yet.
 | Migration | Balancer pulls work | Balance pass every 10 ticks from the BSP; `O0_EBUSY` when the target has no TSS/IST | equal in intent, simpler rule |
 | Idle | C-states through the power manager | `sti; hlt` on every CPU | gap (power) |
 | Frequency control | P-states through the power manager | None | gap |
-| CPU usage | Per-processor idle, kernel and user time; `% Processor Utility` | Per-CPU total and idle ticks, busy share in 1/1000 | equal for per-CPU; no per-thread time |
-| Topology | Processor groups, core and cache sharing | None | gap |
+| CPU usage | Per-processor idle, kernel and user time; `% Processor Utility` | Per-CPU total and idle ticks and busy share, plus per-thread ticks | equal |
+| Topology | Processor groups, core and cache sharing | CPUID SMT/core record; feeds the placement tie-break; no cache mask | equal for cores, gap for cache sharing |
 | Time source | TSC where trusted; not the scheduler clock | PIT-calibrated LAPIC timer; no TSC use | equal for old hardware |
-| More than 4 CPUs | 64 logical processors per group | `O0_MAX_CPUS` = 4 | gap, documented |
-| Physical proof | Runs on the target machine | QEMU only; `-smp 2` proves CPU 1 alone | gap |
+| More than 4 CPUs | 64 logical processors per group | `O0_MAX_CPUS` = 4; `-smp 4` is tested, CPU 5 and up are not | gap, documented |
+| Physical proof | Runs on the target machine | QEMU only; `-smp 4` proves CPU 3 in emulation | gap |
 
 What Ozero does better than the 8.1 reference today: it picks the least busy
 eligible CPU for a new ring-3 thread, and it refuses a migration to a CPU that
@@ -216,8 +231,12 @@ are Ozero rules. Neither copies a Windows interface.
   can be made.
 - Ozero has no benchmark that compares load-aware placement with the 8.1 round robin on the
   same boot. The new rule is a design choice, not a measured win.
-- Ozero has no boot with `-smp 4`. CPU 2 and CPU 3 are untested, so the "all CPUs" claim
-  stops at CPU 1.
+- The `-smp 4` cells prove CPU 2 and CPU 3 only in QEMU. A quad-core Core 2 machine is still
+  untested, and `O0_MAX_CPUS` = 4 stays the limit.
+- The topology is probed once on the boot processor and applied to every CPU. A machine with
+  asymmetric processors would be described wrongly; Ozero does not claim support for one.
+- No C-state or P-state control exists, for the reason given in section 6: without an ACPI
+  `_CST`/`_PSS` reader, the OS cannot safely choose a state.
 
 ## 9. Sources
 

@@ -101,8 +101,29 @@ The rule is "beyond" in the sense Ozero chooses the least busy CPU instead
 of the next CPU in a fixed order. It does not claim a measured throughput
 win: Ozero has no benchmark that compares both rules on the same boot.
 
+## Amendment (2026-12-12): topology-aware tie-break
+
+CPUID topology is now recorded at boot (leaf 0xB, else leaf 4, else leaf 1),
+and `o0_cpu_share_core()` tells an SMT sibling from a separate core. In the
+tie-break pass of `o0_sched_place_new()` the first pass skips a CPU that shares
+a core with the previous placement; the second pass accepts a sibling when no
+other eligible CPU has the same smallest queue. The rule is still least-busy;
+the tie-break now avoids putting two threads on one core while another core is
+idle.
+
+Evidence on `466e0d8`, CI run 48985897950 (24/24 jobs success):
+
+- All six `-smp 4` boot cells print `OZERO: ring3 thread on cpu=1`, `cpu=2` and
+  `cpu=3`, and every cell prints `OZERO: cpu topology` for each online CPU.
+- All 18 boot cells print `OZERO: thread usage` with per-thread tick counts.
+- No boot log has an `EXCEPTION` line in this run.
+- QEMU reports one thread per core in these cells, so this run proves
+  placement across four cores. It does not prove the new tie-break on a real
+  SMT machine; that needs physical hardware.
+
 ## Not claimed
 
 - No speed measurement. No benchmark proves the new rule is faster.
-- No proof for CPU 2 or CPU 3. All boot cells use `-smp 2`.
+- CPU 2 and CPU 3 are proven only in QEMU with `-smp 4`. No physical
+  quad-core machine was run.
 - The one red cell is an open fault. It is not fixed by this ADR.

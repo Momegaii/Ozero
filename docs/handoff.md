@@ -261,6 +261,23 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   print `OZERO: ring3 thread on cpu=1`, and no log has an `EXCEPTION` line.
   The second red cell was `boot (bios, Haswell-v1, smp=1)`, which hit the open
   `#GP` below. Both cells are intermittent.
+- **CPU gaps closed on `466e0d8`:** the boot processor reads CPUID topology
+  (leaf 0xB, else leaf 4, else leaf 1), records threads per core and cores per
+  package, and the new-thread tie-break prefers a different core from the
+  previous placement. Every thread counts the ticks it was current;
+  `o0_thread_cpu_ticks()` reads one thread and `o0_thread_report_cpu_usage()`
+  prints `OZERO: thread usage id=... cpu=... ticks=...`. The boot matrix adds
+  `-smp 4` and requires a ring-3 thread on CPU 1, 2 and 3 in those cells. A
+  failing boot cell now writes `addr2line` and `objdump` output for the fault
+  `rip` into the published evidence. Host: `make kernel` exit 0, `make test`
+  exit 0. Boot: CI run 48985897950 on `466e0d8` is **24/24 jobs success**; all
+  six `-smp 4` cells print `ring3 thread on cpu=1`, `cpu=2` and `cpu=3`, all 18
+  boot cells print `OZERO: cpu topology` and `OZERO: thread usage`, and no boot
+  log has an `EXCEPTION` line in that run. `-smp 4` is emulator evidence only.
+- **Still open:** C-states and P-states need an ACPI `_CST`/`_PSS` reader,
+  which Ozero does not have. A CPUID-only guess is unsafe, so idle stays
+  `sti; hlt` and no frequency control is attempted. Physical hardware is still
+  untested; `-smp 4` proves CPU 2 and CPU 3 only in QEMU.
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
   fixed. It did not appear in runs 48563555079 or 48567456319, but it appeared
   in 5 runs now, so treat it as live until a long stress pass is clean. Run
@@ -299,8 +316,9 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   now records the state of every CPU item against the Windows 8.1 reference
   (done, beyond, gap), and ADR 0025 is Accepted: load-aware placement of new
   ring-3 threads (least busy online CPU with `tss_ready`) instead of pure round
-  robin. Next CPU gaps: topology (SMT, shared cache), per-thread CPU time,
-  C-states, and a `-smp 4` boot.
+  robin. CPUID topology, per-thread CPU time and a `-smp 4` boot are done. The
+  remaining CPU items are C-states and P-states, which need an ACPI
+  `_CST`/`_PSS` reader, cache-sharing masks, and physical hardware.
 - QEMU `sendkey` does not generate observable PS/2 keyboard events; manual testing with `-usb -usbdevice keyboard -display sdl` required for full input acceptance.
 
 ## Rules that stay in force

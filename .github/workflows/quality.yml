@@ -33,7 +33,8 @@ jobs:
       - name: Run host tests under ASan/UBSan
         run: make test-sanitize
 
-  # Boot matrix: both firmware paths, three CPU models, and two SMP levels.
+  # Boot matrix: both firmware paths, three CPU models, and three SMP levels
+  # (1, 2 and 4 CPUs). The -smp 4 cells must show a ring-3 thread on CPU 1-3.
   # Each cell asserts the full serial marker set, including the timer/scheduler
   # markers that only pass when interrupts are actually delivered.
   kernel-and-boot:
