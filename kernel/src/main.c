@@ -116,6 +116,7 @@ static volatile uint64_t limine_requests_end[] = LIMINE_REQUESTS_END_MARKER;
 
 __attribute__((noreturn))
 static void halt_forever(void) {
+    o0_serial_flush();
     for (;;) {
         __asm__ volatile ("cli; hlt" ::: "memory");
     }

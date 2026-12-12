@@ -245,6 +245,19 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   `bios`/`uefi` × `qemu64`/`Haswell-v1`/`max` `-smp 2` cells, and the three
   `-smp 2` storage cells. All `-smp 1` cells print `cpu=0` only. The only red
   job is `lock-order-boot`, from the open fault below.
+- **Red run 48969594924 on `2b3a187` (docs only) had two red cells.**
+  `boot (uefi, max, smp=2)` reached every milestone, but its serial log held a
+  torn line: `OZERO: spawn failed at=image-OZEhandleRO: wave3 st= done
+  0x0000000000000003spawner status=`. The required marker
+  `OZERO: wave3 done spawner status=0` was therefore not in the log as a whole
+  line. CPU 0 and CPU 1 wrote single characters straight to COM1 with no lock,
+  so two lines could mix. `kernel/src/serial.c` now keeps one line buffer per
+  CPU and writes the line to the port in one locked burst when its newline
+  arrives; `o0_serial_flush()` writes a pending partial line (called before a
+  halt). Host: `make kernel` exit 0, `make test` exit 0. Boot proof of the fix
+  is the next CI run.
+  The second red cell was `boot (bios, Haswell-v1, smp=1)`, which hit the open
+  `#GP` below. Both cells are intermittent.
 - **Still open:** the intermittent `#GP` in `o0_sched_publish_deferred` is not
   fixed. It did not appear in runs 48563555079 or 48567456319, but it appeared
   in 5 runs now, so treat it as live until a long stress pass is clean. Run
@@ -254,10 +267,21 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   `0xffffffff8008ae5c`, which is `runqueues[0] + 0x5c`, the `deferred_tail`
   field, and `r13=0x6`. A plain aligned read of that kernel field cannot raise
   `#GP(0)`, so the saved `rip` may belong to the interrupted instruction, not to
-  a bad address. The fault frame sits at `rsp=0xffff80001ff96740`, while the
+  a bad address. The fault frame sits at   `rsp=0xffff80001ff96740`, while the
   reported current thread's kernel stack top is `0xffff900013c0f000`; the frame
   is therefore on another stack. The next step is a check of `TSS.RSP0` and the
   kernel stack in use at the fault, not another placement change.
+  Run 48969594924 hit the same fault in `boot (bios, Haswell-v1, smp=1)`, so it
+  is not a second-CPU fault. QEMU's own exception dump for the 48608018156 case
+  adds three facts: `CR2=0`, so no page fault came first; `RCX=0xc0000101` and
+  `RDX=0xffffffff800db8a0` (the GS base), so the last code before the fault read
+  the per-CPU block; and the bytes around `rip` print
+  `41 8b 45 5c` (`mov eax,[r13+0x5c]`) with `r13=6`, a canonical low address.
+  A plain read of that address cannot raise `#GP(0)`, so the saved register set
+  and the saved `rip` still do not describe one instruction. Every occurrence
+  prints the same registers, including `r13=0x6`, which points to a repeatable
+  state and not to random corruption. It needs the CI kernel image written out
+  so the fault can be symbolized against the exact build.
 
 ## Open items
 

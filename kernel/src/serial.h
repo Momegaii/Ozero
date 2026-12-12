@@ -12,4 +12,8 @@ void o0_serial_dec(uint64_t value);
 void o0_serial_int(int64_t value);
 void o0_serial_dec32(uint32_t value);
 
+/* Write the pending partial line of this CPU now. Lines are written when their
+ * newline arrives; call this before a halt so an unterminated line is not lost. */
+void o0_serial_flush(void);
+
 #endif /* O0_SERIAL_H */
