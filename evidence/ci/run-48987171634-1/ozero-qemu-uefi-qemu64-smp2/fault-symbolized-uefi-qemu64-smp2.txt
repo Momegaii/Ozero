@@ -1,0 +1,30 @@
+fault rip=0xffffffff800077f7
+OZERO: EXCEPTION vector=14 error=0x0000000000000000 rip=0xffffffff800077f7 cr2=0x0000000000000006 pf=page-not-present-read-supervisor cs=0x0000000000000008 r12=0xffffffff8008c27c r13=0x0000000000000006 r14=0x0000000000000000 rbp=0x0000000000000000 rsp=0xffff80001bbae750 rflags=0x0000000000010246 cpu=0 thread=usertest id=3 state=2
+o0_sched_publish_deferred
+??:?
+
+build/kernel.elf:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+ffffffff800077d7 <o0_sched_publish_deferred+0x47>:
+ffffffff800077d7:	48 89 c3             	mov    rbx,rax
+ffffffff800077da:	49 c1 e4 02          	shl    r12,0x2
+ffffffff800077de:	49 c1 e6 05          	shl    r14,0x5
+ffffffff800077e2:	0f 1f 00             	nop    DWORD PTR [rax]
+ffffffff800077e5:	66 66 2e 0f 1f 84 00 	data16 cs nop WORD PTR [rax+rax*1+0x0]
+ffffffff800077ec:	00 00 00 00 
+ffffffff800077f0:	41 8b 86 7c c2 08 80 	mov    eax,DWORD PTR [r14-0x7ff73d84]
+ffffffff800077f7:	41 8b 55 00          	mov    edx,DWORD PTR [r13+0x0]
+ffffffff800077fb:	39 c2                	cmp    edx,eax
+ffffffff800077fd:	74 4a                	je     ffffffff80007849 <o0_sched_publish_deferred+0xb9>
+ffffffff800077ff:	89 c2                	mov    edx,eax
+ffffffff80007801:	83 c0 01             	add    eax,0x1
+ffffffff80007804:	83 e2 03             	and    edx,0x3
+ffffffff80007807:	4a 8d 54 22 06       	lea    rdx,[rdx+r12*1+0x6]
+ffffffff8000780c:	48 8b 3c d5 28 c2 08 	mov    rdi,QWORD PTR [rdx*8-0x7ff73dd8]
+ffffffff80007813:	80 
+ffffffff80007814:	48                   	rex.W
+ffffffff80007815:	c7                   	.byte 0xc7
+ffffffff80007816:	04                   	.byte 0x4
