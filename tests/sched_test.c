@@ -50,6 +50,13 @@ void o0_arch_set_rsp0(uint64_t rsp0) {
 
 struct o0_cpu_local o0_cpu_local[O0_MAX_CPUS];
 
+/* The host build has no CPUID topology; every CPU looks like its own core. */
+bool o0_cpu_share_core(uint32_t a, uint32_t b) {
+    (void)a;
+    (void)b;
+    return false;
+}
+
 uint32_t o0_cpu_index(void) { return 0; }
 uint32_t o0_cpu_count(void) { return O0_MAX_CPUS; }
 o0_status o0_lapic_send_ipi(uint32_t apic_id, uint32_t vector) {
@@ -270,6 +277,7 @@ static void test_tick_and_preemption(void) {
     o0_sched_enqueue(urgent);
     o0_sched_tick();
     ASSERT(o0_sched_current() == runner, "preemption is disabled: no switch expected");
+    ASSERT(runner->cpu_ticks == 1, "one tick of per-thread CPU time expected");
 
     /* A kernel thread was current for that tick, so it counts as busy time. */
     ASSERT(o0_sched_cpu_usage(0, &usage), "usage for CPU0 should be available");

@@ -92,6 +92,8 @@ required_markers=(
     "OZERO: build commit="
     "OZERO: kaslr layout offset="
     "OZERO: cpu vendor="
+    # CPUID topology (SMT siblings, cores per package) is recorded at boot.
+    "OZERO: cpu topology cpu=0"
     "OZERO: platform="
     "OZERO: kernel entry reached"
     "$firmware_marker"
@@ -159,6 +161,8 @@ required_markers=(
     "OZERO: budget exhaustion OK"
     "OZERO: ipc negative tests OK"
     "OZERO: wave3 churn OK pairs=8"
+    # Per-thread CPU time is printed before the wave3 self-test closes.
+    "OZERO: thread usage id="
     "OZERO: VFS ring3 file syscalls OK"
     "OZERO: wave3 self-test complete"
 )
@@ -171,6 +175,13 @@ if [[ "$SMP" -gt 1 ]]; then
     required_markers+=("OZERO: smp user churn OK processes=16")
     # ADR 0015 item 5: a ring-3 thread must actually run on a non-boot CPU.
     required_markers+=("OZERO: ring3 thread on cpu=1")
+fi
+
+# Every CPU in a four-CPU boot must run a ring-3 thread. This is the only
+# evidence that placement reaches CPU 2 and CPU 3, which -smp 2 cannot show.
+if [[ "$SMP" -ge 4 ]]; then
+    required_markers+=("OZERO: ring3 thread on cpu=2")
+    required_markers+=("OZERO: ring3 thread on cpu=3")
 fi
 
 if [[ "$LOCK_ORDER" == "1" ]]; then

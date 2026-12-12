@@ -82,6 +82,19 @@ struct o0_cpu_info {
     uint32_t hypervisor_signature;
 };
 
+/* Package topology read from CPUID on the boot processor. Ozero assumes
+ * symmetric processors, so this one record describes every CPU. */
+struct o0_cpu_topology {
+    uint32_t threads_per_core;   /* 0 when CPUID reports no topology */
+    uint32_t cores_per_package;
+    uint32_t logical_per_package;
+    uint32_t smt_shift;          /* shift of the sibling bit when known, else 0 */
+    uint32_t core_id;            /* core this CPU runs on inside its package */
+    uint32_t package_id;
+    bool smt;                    /* more than one thread per core */
+    bool known;
+};
+
 #define O0_CPU_F_BSP (1u << 0)
 
 /* Detect CPU features once on the BSP. Must be called before o0_cpu_features(). */
@@ -108,6 +121,17 @@ uint32_t o0_cpu_enable_smep_smap(void);
 
 /* True when CR4.SMAP is currently enabled on this CPU. */
 bool o0_cpu_smap_enabled(void);
+
+/* Topology of one CPU. False when CPUID gave no usable topology or the index
+ * is out of range. */
+bool o0_cpu_topology(uint32_t cpu, struct o0_cpu_topology *out);
+
+/* True when both CPUs are logical processors of one physical core (SMT
+ * siblings). Always false when the topology is unknown. */
+bool o0_cpu_share_core(uint32_t a, uint32_t b);
+
+/* APIC id recorded for a CPU slot, 0 when the slot is unknown. */
+uint32_t o0_cpu_apic_id(uint32_t cpu);
 
 uint64_t o0_rdtsc(void);
 void o0_cpu_relax(void);

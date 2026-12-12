@@ -89,6 +89,11 @@ static uint32_t tick_hz = O0_DEFAULT_HZ;
  * wins; the cursor only breaks ties. */
 static uint32_t next_user_cpu;
 
+/* CPU that received the previous new user thread. The tie-break prefers a
+ * different core from this one, so two threads do not share an SMT core while
+ * another core is idle. */
+static uint32_t last_user_cpu;
+
 /* Set once a ring-3 thread has run on that CPU. This is the boot evidence that
  * user threads are no longer pinned to the boot processor. */
 static bool user_seen_on_cpu[O0_MAX_CPUS];
@@ -147,28 +152,43 @@ uint32_t o0_sched_place_new(struct o0_thread *thread) {
         }
     }
 
-    /* Break ties in round-robin order, starting from the placement cursor. */
+    /* Break ties in round-robin order, starting from the placement cursor.
+     * First pass prefers a core that is not the one used by the previous
+     * placement (SMT siblings share execution units); second pass accepts any
+     * eligible CPU when only a sibling is left. */
     uint32_t start = __atomic_load_n(&next_user_cpu, __ATOMIC_RELAXED);
     uint32_t chosen = eligible[0];
-    for (uint32_t offset = 0u; offset < O0_MAX_CPUS; ++offset) {
-        uint32_t cpu = (start + offset) % O0_MAX_CPUS;
-        bool is_eligible = false;
-        for (uint32_t i = 0u; i < nelig; ++i) {
-            if (eligible[i] == cpu) {
-                is_eligible = true;
-                break;
+    for (uint32_t pass = 0u; pass < 2u; ++pass) {
+        bool prefer_other_core = pass == 0u;
+        bool found = false;
+        for (uint32_t offset = 0u; offset < O0_MAX_CPUS; ++offset) {
+            uint32_t cpu = (start + offset) % O0_MAX_CPUS;
+            bool is_eligible = false;
+            for (uint32_t i = 0u; i < nelig; ++i) {
+                if (eligible[i] == cpu) {
+                    is_eligible = true;
+                    break;
+                }
             }
+            if (!is_eligible) {
+                continue;
+            }
+            if (o0_sched_ready_count_cpu(cpu) != min_count) {
+                continue;
+            }
+            if (prefer_other_core && o0_cpu_share_core(last_user_cpu, cpu)) {
+                continue;
+            }
+            chosen = cpu;
+            found = true;
+            break;
         }
-        if (!is_eligible) {
-            continue;
+        if (found) {
+            break;
         }
-        if (o0_sched_ready_count_cpu(cpu) != min_count) {
-            continue;
-        }
-        chosen = cpu;
-        break;
     }
 
+    last_user_cpu = chosen;
     __atomic_store_n(&next_user_cpu, (chosen + 1u) % O0_MAX_CPUS,
                      __ATOMIC_RELAXED);
     return chosen;
@@ -652,6 +672,10 @@ void o0_sched_tick(void) {
     struct o0_thread *cur = runqueues[cpu].current;
     if (cur == NULL || cur == idle_for(cpu)) {
         __atomic_add_fetch(&cpu_idle_ticks[cpu], 1u, __ATOMIC_RELAXED);
+    } else {
+        /* Per-thread time: the CPU that took the tick is the only writer for
+         * the thread it was running, so no cross-CPU lock is needed. */
+        __atomic_add_fetch(&cur->cpu_ticks, 1u, __ATOMIC_RELAXED);
     }
     if (cpu == 0u) {
         ++ticks;
@@ -774,7 +798,7 @@ void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
         o0_thread_reap_detached();
         struct o0_thread *next = take_next(cpu);
         if (next == NULL) {
-            __asm__ volatile ("sti; hlt" : : : "memory");
+            o0_cpu_idle();
             continue;
         }
         switch_to(next);

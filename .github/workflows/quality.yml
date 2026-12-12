@@ -43,7 +43,7 @@ jobs:
       matrix:
         cpu: [qemu64, Haswell-v1, max]
         firmware: [bios, uefi]
-        smp: [1, 2]
+        smp: [1, 2, 4]
     name: boot (${{ matrix.firmware }}, ${{ matrix.cpu }}, smp=${{ matrix.smp }})
     steps:
       - name: Check out source
@@ -73,6 +73,22 @@ jobs:
           QEMU_SMP: ${{ matrix.smp }}
           QEMU_DEBUG_LOG: build/qemu-debug-${{ matrix.firmware }}-${{ matrix.cpu }}-smp${{ matrix.smp }}.log
         run: bash tools/qemu-smoke.sh build/ozero.iso build/qemu-serial-${{ matrix.firmware }}-${{ matrix.cpu }}-smp${{ matrix.smp }}.log
+      # Resolve a fatal RIP against the exact binary that ran, and publish the
+      # result with the logs so a reader without Actions admin rights can use it.
+      - name: Resolve the reported fault address
+        if: always()
+        run: |
+          log=build/qemu-serial-${{ matrix.firmware }}-${{ matrix.cpu }}-smp${{ matrix.smp }}.log
+          out=build/fault-symbolized-${{ matrix.firmware }}-${{ matrix.cpu }}-smp${{ matrix.smp }}.txt
+          rip=$(grep -oE "rip=0x[0-9a-f]+" "$log" 2>/dev/null | tail -1 | sed 's/rip=0x//')
+          if [ -z "$rip" ]; then echo "no fault reported"; exit 0; fi
+          {
+            echo "fault rip=0x$rip"
+            grep "EXCEPTION" "$log" | tail -1
+            addr2line -f -C -e build/kernel.elf "0x$rip"
+            start=$((0x$rip - 32)); stop=$((0x$rip + 32))
+            objdump -d -Mintel --start-address=$start --stop-address=$stop build/kernel.elf
+          } | tee "$out"
       - name: Upload QEMU diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -82,6 +98,7 @@ jobs:
             build/qemu-serial-*.log
             build/qemu-debug-*.log
             build/kernel.disasm.txt
+            build/fault-symbolized-*.txt
           if-no-files-found: warn
           retention-days: 7
 

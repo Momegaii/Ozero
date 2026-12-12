@@ -1157,6 +1157,36 @@ static void smp_worker(void *arg) {
     }
 }
 
+/* Records the CPUID topology once, so a boot log shows whether the kernel can
+ * tell an SMT sibling from a separate core. */
+static void report_cpu_topology(void) {
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        if (__atomic_load_n(&o0_cpu_local[cpu].online, __ATOMIC_ACQUIRE) == 0 &&
+            cpu != 0u) {
+            continue;
+        }
+        struct o0_cpu_topology topo;
+        if (!o0_cpu_topology(cpu, &topo)) {
+            continue;
+        }
+        o0_serial_puts("OZERO: cpu topology cpu=");
+        o0_serial_dec(cpu);
+        o0_serial_puts(" apic=");
+        o0_serial_dec(o0_cpu_apic_id(cpu));
+        o0_serial_puts(" core=");
+        o0_serial_dec(topo.core_id);
+        o0_serial_puts(" pkg=");
+        o0_serial_dec(topo.package_id);
+        o0_serial_puts(" threads_per_core=");
+        o0_serial_dec(topo.threads_per_core);
+        o0_serial_puts(" cores=");
+        o0_serial_dec(topo.cores_per_package);
+        o0_serial_puts(" known=");
+        o0_serial_dec(topo.known ? 1u : 0u);
+        o0_serial_puts("\n");
+    }
+}
+
 static void wave3_smp_stress(void) {
     uint32_t online = o0_smp_online_count();
     for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
@@ -1389,6 +1419,7 @@ static void wave3_self_test(void *arg) {
     if (o0_smp_concurrency_stress() != O0_OK) {
         panic("smp concurrency stress failed");
     }
+    o0_thread_report_cpu_usage();
     o0_serial_puts("OZERO: wave3 self-test complete\n");
 }
 
@@ -2008,6 +2039,7 @@ void kmain(void) {
     stage3_demo();
     wave2_demo();
     o0_sched_report_cpu_usage();
+    report_cpu_topology();
 
     /* Stage 6.4-6.8 desktop integration. The compositor loop runs as its own
      * kernel thread so the scheduler still starts and every Stage 3-6 boot

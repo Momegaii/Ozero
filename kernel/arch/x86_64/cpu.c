@@ -15,6 +15,13 @@ static struct o0_cpu_info cpu_table[O0_MAX_CPUS];
 static uint32_t cpu_count = 1;
 static bool features_detected;
 
+/* Package topology, probed once on the boot processor. */
+static uint32_t topo_threads_per_core;
+static uint32_t topo_cores_per_package;
+static uint32_t topo_logical_per_package;
+static uint32_t topo_smt_shift;
+static bool topo_known;
+
 static inline void cpuid(uint32_t leaf, uint32_t subleaf,
                          uint32_t *eax, uint32_t *ebx,
                          uint32_t *ecx, uint32_t *edx) {
@@ -82,6 +89,56 @@ o0_status o0_cpu_detect(void) {
         }
         /* XSAVE alone is insufficient: XGETBV requires OSXSAVE as well. */
         if (features.xsave && osxsave) features.xcr0_supported=xgetbv(0);
+
+        /* Logical processors per package. Used when leaf 0xB or 4 is absent. */
+        topo_logical_per_package = (ebx >> 16) & 0xffu;
+    }
+
+    /* Topology: leaf 0xB (extended topology) first, leaf 4 next, leaf 1 last. */
+    if (features.max_basic_leaf >= 0xbu) {
+        uint32_t smt_count = 0, core_count = 0, smt_shift = 0;
+        for (uint32_t sub = 0; sub < 8u; ++sub) {
+            uint32_t a, b, c, d;
+            cpuid(0xbu, sub, &a, &b, &c, &d);
+            uint32_t level_type = (c >> 8) & 0xffu;
+            if (level_type == 0u || b == 0u) {
+                break;
+            }
+            if (level_type == 1u) {
+                smt_count = b;
+                smt_shift = a & 0x1fu;
+            } else if (level_type == 2u) {
+                core_count = b;
+            }
+        }
+        if (smt_count != 0u && core_count >= smt_count) {
+            topo_threads_per_core = smt_count;
+            topo_logical_per_package = core_count;
+            topo_cores_per_package = core_count / smt_count;
+            topo_smt_shift = smt_shift;
+            topo_known = true;
+        }
+    }
+    if (!topo_known && features.max_basic_leaf >= 4u) {
+        cpuid(4, 0, &eax, &ebx, &ecx, &edx);
+        uint32_t cores = ((eax >> 26) & 0x3fu) + 1u;
+        uint32_t threads = ((eax >> 14) & 0xfffu) + 1u;
+        if (((eax & 0x1fu) != 0u) && cores != 0u) {
+            topo_threads_per_core = threads;
+            topo_cores_per_package = cores;
+            topo_logical_per_package = cores * threads;
+            topo_smt_shift = 0;
+            for (uint32_t t = threads; t > 1u; t >>= 1u) {
+                ++topo_smt_shift;
+            }
+            topo_known = true;
+        }
+    }
+    if (!topo_known && topo_logical_per_package != 0u) {
+        topo_threads_per_core = 1u;
+        topo_cores_per_package = topo_logical_per_package;
+        topo_smt_shift = 0;
+        topo_known = true;
     }
 
     if (features.max_basic_leaf >= 7) {
@@ -225,6 +282,47 @@ void o0_cpu_set_info(uint32_t index, uint32_t apic_id, uint32_t acpi_uid,
 }
 
 uint32_t o0_cpu_count(void) { return features_detected ? cpu_count : 1u; }
+
+uint32_t o0_cpu_apic_id(uint32_t cpu) {
+    if (cpu < O0_MAX_CPUS) {
+        return cpu_table[cpu].apic_id;
+    }
+    return 0u;
+}
+
+bool o0_cpu_topology(uint32_t cpu, struct o0_cpu_topology *out) {
+    if (out == NULL || !features_detected || cpu >= O0_MAX_CPUS) {
+        return false;
+    }
+    uint32_t apic = o0_cpu_apic_id(cpu);
+    out->threads_per_core = topo_threads_per_core;
+    out->cores_per_package = topo_cores_per_package;
+    out->logical_per_package = topo_logical_per_package;
+    out->smt_shift = topo_smt_shift;
+    out->smt = topo_threads_per_core > 1u;
+    out->known = topo_known;
+    out->core_id = (topo_threads_per_core != 0u)
+                       ? (apic / topo_threads_per_core) %
+                             (topo_cores_per_package != 0u
+                                  ? topo_cores_per_package
+                                  : 1u)
+                       : 0u;
+    out->package_id = (topo_logical_per_package != 0u)
+                          ? apic / topo_logical_per_package
+                          : 0u;
+    return true;
+}
+
+bool o0_cpu_share_core(uint32_t a, uint32_t b) {
+    if (!features_detected || !topo_known || a == b ||
+        a >= O0_MAX_CPUS || b >= O0_MAX_CPUS) {
+        return false;
+    }
+    return o0_cpu_apic_id(a) / topo_threads_per_core ==
+           o0_cpu_apic_id(b) / topo_threads_per_core;
+}
+
+
 
 uint32_t o0_cpu_index(void) {
     uint32_t lo;

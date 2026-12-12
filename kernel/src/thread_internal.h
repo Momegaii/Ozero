@@ -89,6 +89,7 @@ struct o0_thread {
     /* Weighted fair queuing (CFS-style). */
     uint64_t vruntime;    /* virtual runtime, scaled by VRUNTIME_SCALE */
     uint32_t weight;      /* scheduling weight (inverse of nice) */
+    uint64_t cpu_ticks;   /* scheduler ticks this thread was current, any CPU */
 };
 
 struct o0_process {
@@ -135,6 +136,11 @@ struct o0_cpu_usage {
 
 bool o0_sched_cpu_usage(uint32_t cpu, struct o0_cpu_usage *out);
 void o0_sched_report_cpu_usage(void);
+
+/* Per-thread CPU time, in scheduler ticks, taken from the tick that the CPU
+ * owning the running thread recorded. False when no live thread has that id. */
+bool o0_thread_cpu_ticks(uint32_t id, uint64_t *ticks);
+void o0_thread_report_cpu_usage(void);
 void o0_thread_wake(struct o0_thread *thread);
 /* Wakes a blocked thread with a result visible to o0_thread_block_result. */
 void o0_thread_wake_result(struct o0_thread *thread, int64_t status);

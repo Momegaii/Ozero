@@ -699,6 +699,51 @@ void o0_thread_sleep_ns(uint64_t ns) {
     o0_irq_restore(irq);
 }
 
+bool o0_thread_cpu_ticks(uint32_t id, uint64_t *ticks) {
+    if (ticks == NULL) {
+        return false;
+    }
+    o0_irq_state_t irq = o0_irq_save();
+    bool found = false;
+    for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
+        struct o0_thread *thread = &thread_table[i];
+        if (thread->state == O0_THREAD_UNUSED || thread->id != id) {
+            continue;
+        }
+        *ticks = __atomic_load_n(&thread->cpu_ticks, __ATOMIC_ACQUIRE);
+        found = true;
+        break;
+    }
+    o0_irq_restore(irq);
+    return found;
+}
+
+void o0_thread_report_cpu_usage(void) {
+    o0_irq_state_t irq = o0_irq_save();
+    for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
+        struct o0_thread *thread = &thread_table[i];
+        if (thread->state == O0_THREAD_UNUSED) {
+            continue;
+        }
+        uint64_t ticks = __atomic_load_n(&thread->cpu_ticks, __ATOMIC_ACQUIRE);
+        if (ticks == 0u) {
+            continue;
+        }
+        o0_serial_puts("OZERO: thread usage id=");
+        o0_serial_dec(thread->id);
+        o0_serial_puts(" cpu=");
+        o0_serial_dec(thread->cpu);
+        o0_serial_puts(" ticks=");
+        o0_serial_dec(ticks);
+        o0_serial_puts(" state=");
+        o0_serial_dec(thread->state);
+        o0_serial_puts(" name=");
+        o0_serial_puts(thread->name);
+        o0_serial_puts("\n");
+    }
+    o0_irq_restore(irq);
+}
+
 void o0_thread_tick(uint64_t now) {
     for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
         struct o0_thread *thread = &thread_table[i];
