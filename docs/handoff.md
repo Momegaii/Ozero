@@ -334,11 +334,12 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   thread's original RSP, so comparing it directly with a thread stack top was
   invalid.
 - The P0 diagnostic branch reports the exception-frame address, reconstructed
-  interrupted RSP (160-byte same-privilege frame; plus the CPU-pushed RSP/SS
-  pair for a ring-3 transition), active CPU's in-memory TSS.RSP0, kernel GS
-  base, TR selector, and the current thread's kernel-stack bounds. It also
-  reports whether the reconstructed interrupted RSP lies inside that thread's
-  stack range.
+  interrupted RSP from the 160-byte software/exception frame. For a same-CPL
+  exception, the end of that frame is the interrupted RSP. For a ring-3
+  transition, the CPU-saved old RSP is read from the first qword after that
+  frame; it is not derived by adding the RSP/SS pair size. The report also
+  includes active CPU's in-memory TSS.RSP0, kernel GS base, TR selector, and
+  current thread's kernel-stack bounds, plus the stack-range comparison.
 - This is **diagnostic instrumentation only**. It does not change scheduler
   ownership, deferred publication, migration, or thread reclamation, and it
   does not claim to fix the fault.
