@@ -228,13 +228,22 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
      * assembly frame size; ring-3 transitions also have old RSP/SS on the CPU
      * frame. Do not confuse the C handler's RSP with the faulting stack.
      */
+    uint64_t fault_rsp;
+    if ((frame->cs & 3u) == 3u) {
+        /* On a privilege transition the CPU appends old RSP and SS after
+         * RFLAGS. The first qword after our fixed software frame is the
+         * saved old RSP value itself; read it, do not add the pair's size. */
+        const uint64_t *cpu_saved_rsp =
+            (const uint64_t *)((uintptr_t)frame + sizeof(*frame));
+        fault_rsp = *cpu_saved_rsp;
+    } else {
+        /* Same-CPL exceptions do not push RSP/SS. The end of our frame is
+         * therefore the interrupted RSP address. */
+        fault_rsp = (uint64_t)(uintptr_t)frame + sizeof(*frame);
+    }
     {
-        uint64_t fault_rsp = (uint64_t)(uintptr_t)frame + sizeof(*frame);
         uint32_t gs_lo, gs_hi;
         uint16_t tr = 0;
-        if ((frame->cs & 3u) == 3u) {
-            fault_rsp += 2u * sizeof(uint64_t);
-        }
         __asm__ volatile ("rdmsr" : "=a"(gs_lo), "=d"(gs_hi)
                           : "c"(0xc0000101u));
         __asm__ volatile ("str %0" : "=r"(tr));
@@ -274,10 +283,6 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
             o0_serial_puts(" off_cpu=");
             o0_serial_dec(current->off_cpu ? 1u : 0u);
             o0_serial_puts(" fault_rsp_in_thread_stack=");
-            uint64_t fault_rsp = (uint64_t)(uintptr_t)frame + sizeof(*frame);
-            if ((frame->cs & 3u) == 3u) {
-                fault_rsp += 2u * sizeof(uint64_t);
-            }
             bool stack_match = current->kstack_base != 0u &&
                 fault_rsp >= current->kstack_base &&
                 fault_rsp < current->kernel_stack_top;
