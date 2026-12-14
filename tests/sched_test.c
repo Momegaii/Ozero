@@ -312,6 +312,33 @@ static void test_per_cpu_migration(void) {
     PASS();
 }
 
+static void test_migration_rejects_dequeued_thread(void) {
+    TEST("migration rejects thread already dequeued by source CPU");
+    reset_scheduler();
+
+    struct o0_thread *running = make_thread("dequeued", 0);
+    struct o0_thread *queued = make_thread("queued", 0);
+    o0_sched_enqueue(running);
+    o0_sched_enqueue(queued);
+
+    /* Model the interval after take_next removes a thread but before
+     * switch_to marks it RUNNING. Its state is still READY, but it is no
+     * longer owned by the source runqueue and must not be enqueued twice. */
+    ASSERT(take_next(0) == running,
+           "source CPU should dequeue the first thread");
+    ASSERT(running->state == O0_THREAD_READY,
+           "test must exercise the dequeue/switch state transition window");
+    ASSERT(o0_thread_migrate(running, 1) == O0_EBUSY,
+           "migration must reject a READY thread absent from its source queue");
+    ASSERT(running->cpu == 0,
+           "failed migration must preserve source CPU ownership");
+    ASSERT(o0_sched_ready_count_cpu(0) == 1,
+           "source queue should retain only the other queued thread");
+    ASSERT(o0_sched_ready_count_cpu(1) == 0,
+           "dequeued thread must not be duplicated on destination queue");
+    PASS();
+}
+
 static void test_timeslice_rotation(void) {
     TEST("timeslice rotation");
     reset_scheduler();
@@ -377,6 +404,7 @@ int main(void) {
     test_fifo_within_priority();
     test_blocking();
     test_per_cpu_migration();
+    test_migration_rejects_dequeued_thread();
     test_tick_and_preemption();
     test_timeslice_rotation();
     test_user_thread_placement();
