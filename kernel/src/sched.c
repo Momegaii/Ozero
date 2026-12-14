@@ -387,7 +387,7 @@ static struct o0_thread *pick_next(uint32_t cpu) {
     return best;
 }
 
-static void remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
+static bool remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
     struct o0_runqueue *rq = &runqueues[cpu];
     struct o0_thread *prev = NULL;
     for (struct o0_thread *t = rq->head; t != NULL; t = t->next_ready) {
@@ -404,18 +404,11 @@ static void remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
             if (rq->count > 0) {
                 --rq->count;
             }
-            return;
+            return true;
         }
         prev = t;
     }
-}
-
-static void remove_ready(uint32_t cpu, struct o0_thread *target) {
-    o0_irq_state_t irq = o0_irq_save();
-    o0_spin_lock(&runqueues[cpu].lock);
-    remove_ready_locked(cpu, target);
-    o0_spin_unlock(&runqueues[cpu].lock);
-    o0_irq_restore(irq);
+    return false;
 }
 
 static struct o0_thread *take_next(uint32_t cpu) {
@@ -743,10 +736,46 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
     }
     if (thread->state == O0_THREAD_READY) {
         if (old_cpu != target_cpu) {
-            remove_ready(old_cpu, thread);
+            /*
+             * A READY check followed by an unlocked queue removal is racy:
+             * the source CPU can dequeue the thread and start it between the
+             * check and removal. The old code would then enqueue that same
+             * RUNNING thread on the destination CPU, permitting two CPUs to
+             * execute one stack. Hold both queues (in CPU-index order), then
+             * revalidate state and membership before transferring ownership.
+             */
+            uint32_t first_cpu = old_cpu < target_cpu ? old_cpu : target_cpu;
+            uint32_t second_cpu = old_cpu < target_cpu ? target_cpu : old_cpu;
+            struct o0_runqueue *first = &runqueues[first_cpu];
+            struct o0_runqueue *second = &runqueues[second_cpu];
+
+            o0_spin_lock(&first->lock);
+            o0_spin_lock(&second->lock);
+
+            if (thread->state != O0_THREAD_READY ||
+                !remove_ready_locked(old_cpu, thread)) {
+                o0_spin_unlock(&second->lock);
+                o0_spin_unlock(&first->lock);
+                o0_irq_restore(irq);
+                return O0_EBUSY;
+            }
+
+            struct o0_runqueue *target = &runqueues[target_cpu];
             thread->cpu = target_cpu;
-            thread->vruntime = runqueues[target_cpu].min_vruntime;
-            o0_sched_enqueue(thread);
+            thread->vruntime = target->min_vruntime;
+            thread->weight = thread_weight(thread);
+            thread->next_ready = NULL;
+            if (target->tail == NULL) {
+                target->head = thread;
+                target->tail = thread;
+            } else {
+                target->tail->next_ready = thread;
+                target->tail = thread;
+            }
+            ++target->count;
+
+            o0_spin_unlock(&second->lock);
+            o0_spin_unlock(&first->lock);
         }
     } else if (thread->state == O0_THREAD_RUNNING) {
         thread->cpu = target_cpu;
