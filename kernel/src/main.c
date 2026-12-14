@@ -248,7 +248,7 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
         o0_serial_hex((gs_hi << 32) | gs_lo);
         o0_serial_puts(" tr=");
         o0_serial_hex(tr);
-        o0_serial_puts("\\n");
+        o0_serial_puts("\n");
     }
     o0_serial_puts(" rflags=");
     o0_serial_hex(frame->rflags);
