@@ -113,6 +113,14 @@ void o0_arch_set_rsp0(uint64_t rsp0) {
     }
 }
 
+uint64_t o0_arch_get_rsp0(void) {
+    uint32_t cpu = o0_cpu_index();
+    if (cpu >= O0_MAX_CPUS) {
+        return 0u;
+    }
+    return o0_tss[cpu].rsp0;
+}
+
 uint64_t o0_gdt_tss_limit(void) {
     return O0_TSS_LIMIT;
 }
