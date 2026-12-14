@@ -230,7 +230,7 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
      */
     {
         uint64_t fault_rsp = (uint64_t)(uintptr_t)frame + sizeof(*frame);
-        uint64_t gs_lo, gs_hi;
+        uint32_t gs_lo, gs_hi;
         uint16_t tr = 0;
         if ((frame->cs & 3u) == 3u) {
             fault_rsp += 2u * sizeof(uint64_t);
@@ -245,7 +245,7 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
         o0_serial_puts(" tss_rsp0=");
         o0_serial_hex(o0_arch_get_rsp0());
         o0_serial_puts(" gs_base=");
-        o0_serial_hex((gs_hi << 32) | gs_lo);
+        o0_serial_hex(((uint64_t)gs_hi << 32) | gs_lo);
         o0_serial_puts(" tr=");
         o0_serial_hex(tr);
         o0_serial_puts("\n");
