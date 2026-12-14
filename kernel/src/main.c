@@ -243,53 +243,56 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
         fault_rsp = (uint64_t)(uintptr_t)frame + sizeof(*frame);
     }
     {
-        uint32_t gs_lo, gs_hi;
+        uint32_t gs_lo, gs_hi, kgs_lo, kgs_hi;
         uint16_t tr = 0;
         __asm__ volatile ("rdmsr" : "=a"(gs_lo), "=d"(gs_hi)
                           : "c"(0xc0000101u));
+        __asm__ volatile ("rdmsr" : "=a"(kgs_lo), "=d"(kgs_hi)
+                          : "c"(0xc0000102u));
         __asm__ volatile ("str %0" : "=r"(tr));
+        uint64_t gs_base = ((uint64_t)gs_hi << 32) | gs_lo;
+        uint64_t kernel_gs_base = ((uint64_t)kgs_hi << 32) | kgs_lo;
+        struct o0_cpu_local *local = NULL;
+        for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
+            if (gs_base == (uint64_t)(uintptr_t)&o0_cpu_local[i]) {
+                local = &o0_cpu_local[i];
+                break;
+            }
+        }
         o0_serial_puts("OZERO: fault stack frame=");
         o0_serial_hex((uint64_t)(uintptr_t)frame);
         o0_serial_puts(" interrupted_rsp=");
         o0_serial_hex(fault_rsp);
-        o0_serial_puts(" tss_rsp0=");
-        o0_serial_hex(o0_arch_get_rsp0());
         o0_serial_puts(" gs_base=");
-        o0_serial_hex(((uint64_t)gs_hi << 32) | gs_lo);
+        o0_serial_hex(gs_base);
+        o0_serial_puts(" kernel_gs_base=");
+        o0_serial_hex(kernel_gs_base);
         o0_serial_puts(" tr=");
         o0_serial_hex(tr);
+        o0_serial_puts(" cpu_local=");
+        o0_serial_hex((uint64_t)(uintptr_t)local);
+        if (local != NULL) {
+            o0_serial_puts(" local_self=");
+            o0_serial_hex((uint64_t)(uintptr_t)local->self);
+            o0_serial_puts(" local_cpu=");
+            o0_serial_dec(local->cpu_index);
+            o0_serial_puts(" local_current=");
+            o0_serial_hex(local->current);
+            o0_serial_puts(" local_rsp0_mirror=");
+            o0_serial_hex(local->kernel_rsp0);
+            o0_serial_puts(" tss_rsp0=");
+            o0_serial_hex(o0_arch_get_rsp0());
+            o0_serial_puts(" online=");
+            o0_serial_dec(local->online);
+            o0_serial_puts(" tss_ready=");
+            o0_serial_dec(local->tss_ready);
+        } else {
+            o0_serial_puts(" cpu_local=unrecognized; TSS accessor skipped");
+        }
         o0_serial_puts("\n");
     }
     o0_serial_puts(" rflags=");
     o0_serial_hex(frame->rflags);
-    o0_serial_puts(" cpu=");
-    o0_serial_dec(o0_cpu_index());
-    {
-        struct o0_thread *current = o0_sched_current();
-        if (current != NULL) {
-            o0_serial_puts(" thread=");
-            o0_serial_puts(current->name);
-            o0_serial_puts(" id=");
-            o0_serial_dec(current->id);
-            o0_serial_puts(" state=");
-            o0_serial_dec(current->state);
-            o0_serial_puts(" thread_cpu=");
-            o0_serial_dec(current->cpu);
-            o0_serial_puts(" kstack_base=");
-            o0_serial_hex(current->kstack_base);
-            o0_serial_puts(" kstack_pages=");
-            o0_serial_dec(current->kstack_pages);
-            o0_serial_puts(" kstack_top=");
-            o0_serial_hex(current->kernel_stack_top);
-            o0_serial_puts(" off_cpu=");
-            o0_serial_dec(current->off_cpu ? 1u : 0u);
-            o0_serial_puts(" fault_rsp_in_thread_stack=");
-            bool stack_match = current->kstack_base != 0u &&
-                fault_rsp >= current->kstack_base &&
-                fault_rsp < current->kernel_stack_top;
-            o0_serial_puts(stack_match ? "yes" : "no");
-        }
-    }
     o0_serial_puts("\nOZERO: fault code=");
     /* The printed RIP is not always an instruction boundary when delivery itself
      * failed, so show the bytes around it. Only touched for the kernel image
