@@ -852,8 +852,9 @@ void o0_sched_report_cpu_usage(void) {
     }
 }
 
-/* Prints the addresses this file owns, so a fault report can name the code
- * that was running even when the emulator's build differs from a local one. */
+/* Prints raw scheduler-owned pointers and counters only. This routine is
+ * called after an exception, so it must not trust GS-derived CPU identity or
+ * dereference a possibly corrupted current/deferred thread pointer. */
 void o0_sched_debug_report(void) {
     o0_serial_puts("OZERO: sched syms yield=");
     o0_serial_hex((uint64_t)(uintptr_t)(void *)&o0_sched_yield);
@@ -868,22 +869,27 @@ void o0_sched_debug_report(void) {
     o0_serial_puts(" idle=");
     o0_serial_hex((uint64_t)(uintptr_t)(void *)&boot_thread);
     o0_serial_puts("\n");
-    struct o0_thread *me = runqueues[cpu_index()].current;
-    o0_serial_puts("OZERO: sched cur=");
-    o0_serial_hex((uint64_t)(uintptr_t)(void *)me);
-    if (me != NULL) {
-        o0_serial_puts(" cpu=");
-        o0_serial_dec(me->cpu);
-        o0_serial_puts(" state=");
-        o0_serial_dec(me->state);
-        o0_serial_puts(" rsp=");
-        o0_serial_hex(me->rsp);
-        o0_serial_puts(" ktop=");
-        o0_serial_hex(me->kernel_stack_top);
-        o0_serial_puts(" offcpu=");
-        o0_serial_dec(me->off_cpu ? 1u : 0u);
+    for (uint32_t cpu = 0; cpu < O0_MAX_CPUS; ++cpu) {
+        struct o0_runqueue *rq = &runqueues[cpu];
+        uint32_t head = __atomic_load_n(&rq->deferred_head, __ATOMIC_ACQUIRE);
+        uint32_t tail = __atomic_load_n(&rq->deferred_tail, __ATOMIC_ACQUIRE);
+        o0_serial_puts("OZERO: sched rq_cpu=");
+        o0_serial_dec(cpu);
+        o0_serial_puts(" rq_addr=");
+        o0_serial_hex((uint64_t)(uintptr_t)rq);
+        o0_serial_puts(" current=");
+        o0_serial_hex((uint64_t)(uintptr_t)rq->current);
+        o0_serial_puts(" head=");
+        o0_serial_dec(head);
+        o0_serial_puts(" tail=");
+        o0_serial_dec(tail);
+        o0_serial_puts(" deferred=");
+        for (uint32_t i = 0; i < O0_DEFERRED_MAX; ++i) {
+            if (i != 0u) o0_serial_puts(",");
+            o0_serial_hex((uint64_t)(uintptr_t)rq->deferred[i]);
+        }
+        o0_serial_puts("\n");
     }
-    o0_serial_puts("\n");
 }
 
 O0_NORETURN void o0_sched_start(void) {
