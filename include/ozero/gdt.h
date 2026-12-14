@@ -51,6 +51,9 @@ void o0_gdt_load_for_ap(void);
 /* Updates TSS.RSP0 (and its per-CPU mirror). */
 void o0_arch_set_rsp0(uint64_t rsp0);
 
+/* Reads the active CPU's in-memory TSS.RSP0 for fault diagnostics. */
+uint64_t o0_arch_get_rsp0(void);
+
 uint64_t o0_gdt_tss_limit(void);
 
 #ifdef __cplusplus

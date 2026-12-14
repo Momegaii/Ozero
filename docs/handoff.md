@@ -323,6 +323,30 @@ same once a CPU has its own TSS/IST (`tss_ready`, ADR 0015).
   state and not to random corruption. It needs the CI kernel image written out
   so the fault can be symbolized against the exact build.
 
+## P0 — scheduler fault stack diagnostics (in progress)
+
+- Current investigation base: `main` at `34d1fe6`. The last recorded matrix
+  run `48988197726` is green, but the prior red run `48987171634` records an
+  intermittent fault in `o0_sched_publish_deferred`; a green run does not close
+  an intermittent failure.
+- **Diagnostic correction:** the exception handler's former `rsp` field was
+  sampled inside the C exception dispatcher. It was not the interrupted
+  thread's original RSP, so comparing it directly with a thread stack top was
+  invalid.
+- The P0 diagnostic branch reports the exception-frame address, reconstructed
+  interrupted RSP (160-byte same-privilege frame; plus the CPU-pushed RSP/SS
+  pair for a ring-3 transition), active CPU's in-memory TSS.RSP0, kernel GS
+  base, TR selector, and the current thread's kernel-stack bounds. It also
+  reports whether the reconstructed interrupted RSP lies inside that thread's
+  stack range.
+- This is **diagnostic instrumentation only**. It does not change scheduler
+  ownership, deferred publication, migration, or thread reclamation, and it
+  does not claim to fix the fault.
+- **Acceptance still required:** CI build, host tests, ASan/UBSan, lock-order
+  boot, and the full BIOS/UEFI × CPU-model × SMP matrix must run on this branch.
+  If a fault recurs, compare interrupted RSP, TSS.RSP0, GS base, TR, and thread
+  stack bounds from the same exception before changing scheduler behavior.
+
 ## Open items
 
 - Physical-hardware validation for all stages (never run, never claimed).
