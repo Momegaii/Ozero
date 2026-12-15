@@ -1,0 +1,151 @@
+{
+  "meta": {
+    "clock": {
+      "invariant": false,
+      "tsc_hz": 2503715760
+    },
+    "cpu_model": "qemu64",
+    "iso": "build/ozero.iso",
+    "memory": "512M",
+    "qemu": "QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)",
+    "runs_completed": 3,
+    "runs_requested": 3,
+    "skipped": [],
+    "smp": 4,
+    "target": "ozero"
+  },
+  "workloads": {
+    "alu": {
+      "max": 425940384,
+      "median": 183823540,
+      "min": 180280852,
+      "runs": 3,
+      "samples": [
+        180280852,
+        183823540,
+        425940384
+      ],
+      "unit": "ops"
+    },
+    "ctx": {
+      "max": 687274,
+      "median": 686621,
+      "min": 398501,
+      "runs": 3,
+      "samples": [
+        686621,
+        398501,
+        687274
+      ],
+      "unit": "switches"
+    },
+    "ipi": {
+      "max": 28579,
+      "median": 27259,
+      "min": 27105,
+      "runs": 3,
+      "samples": [
+        28579,
+        27105,
+        27259
+      ],
+      "unit": "ops"
+    },
+    "memcpy": {
+      "max": 158694681,
+      "median": 156563335,
+      "min": 153437278,
+      "runs": 3,
+      "samples": [
+        156563335,
+        158694681,
+        153437278
+      ],
+      "unit": "bytes"
+    },
+    "memset": {
+      "max": 765687790,
+      "median": 762748085,
+      "min": 694738979,
+      "runs": 3,
+      "samples": [
+        765687790,
+        762748085,
+        694738979
+      ],
+      "unit": "bytes"
+    },
+    "mul": {
+      "max": 175526644,
+      "median": 173925793,
+      "min": 169722644,
+      "runs": 3,
+      "samples": [
+        173925793,
+        175526644,
+        169722644
+      ],
+      "unit": "ops"
+    },
+    "mutex": {
+      "max": 4390283,
+      "median": 4107412,
+      "min": 4106518,
+      "runs": 3,
+      "samples": [
+        4107412,
+        4390283,
+        4106518
+      ],
+      "unit": "ops"
+    },
+    "pmm": {
+      "max": 70002,
+      "median": 65414,
+      "min": 28854,
+      "runs": 3,
+      "samples": [
+        70002,
+        28854,
+        65414
+      ],
+      "unit": "ops"
+    },
+    "thread": {
+      "max": 14101,
+      "median": 13136,
+      "min": 5810,
+      "runs": 3,
+      "samples": [
+        14101,
+        5810,
+        13136
+      ],
+      "unit": "ops"
+    },
+    "wakeup": {
+      "max": 49828,
+      "median": 29545,
+      "min": 1709,
+      "runs": 3,
+      "samples": [
+        49828,
+        29545,
+        1709
+      ],
+      "unit": "ns"
+    },
+    "yield": {
+      "max": 2549199,
+      "median": 2506509,
+      "min": 2495971,
+      "runs": 3,
+      "samples": [
+        2549199,
+        2506509,
+        2495971
+      ],
+      "unit": "ops"
+    }
+  }
+}

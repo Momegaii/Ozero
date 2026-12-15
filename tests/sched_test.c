@@ -82,11 +82,50 @@ static uint32_t switches;
 static uint32_t idle_calls;
 static uint32_t thread_tick_calls;
 
+/* The host build models the interrupt flag and delivers a simulated timer tick
+ * from inside x86_64_context_switch(). A real switch runs with interrupts
+ * masked, so a tick must never be observed there: that is the regression this
+ * test guards. */
+static bool host_if_enabled;
+static bool host_tick_armed;
+static bool host_arm_ready_thread;
+static bool host_probe_switch_if;
+static uint32_t switch_entry_if_enabled;
+static uint32_t ticks_in_switch;
+static uint32_t nested_switches;
+static uint32_t host_in_switch;
+static uint64_t host_fake_sp;
+static struct o0_thread *host_late_thread;
+
 void x86_64_context_switch(uint64_t *save_rsp, uint64_t new_rsp) {
     /* Pretend the switch happened: record it so the test can assert on it. */
-    (void)save_rsp;
     (void)new_rsp;
     ++switches;
+    if (host_in_switch != 0u) {
+        ++nested_switches;
+    }
+    if (host_if_enabled) {
+        ++switch_entry_if_enabled;
+    }
+    ++host_in_switch;
+    *save_rsp = ++host_fake_sp;
+
+    if (host_arm_ready_thread && host_late_thread != NULL) {
+        /* Another CPU makes a thread ready on this queue just as this CPU
+         * starts the switch. */
+        host_arm_ready_thread = false;
+        o0_sched_enqueue(host_late_thread);
+    }
+    if (host_probe_switch_if) {
+        /* Probe only: report the interrupt state instead of delivering a tick,
+         * so a broken build fails the assertion instead of corrupting the
+         * host model. */
+    } else if (host_tick_armed && host_if_enabled) {
+        host_tick_armed = false;
+        ++ticks_in_switch;
+        o0_sched_tick();
+    }
+    --host_in_switch;
 }
 
 void o0_thread_tick(uint64_t now) {
@@ -110,8 +149,15 @@ void o0_cpu_idle(void) {
     ++idle_calls;
 }
 
-o0_irq_state_t o0_irq_save(void) { return 0; }
-void o0_irq_restore(o0_irq_state_t state) { (void)state; }
+o0_irq_state_t o0_irq_save(void) {
+    bool previous = host_if_enabled;
+    host_if_enabled = false;
+    return previous ? 1u : 0u;
+}
+
+void o0_irq_restore(o0_irq_state_t state) {
+    host_if_enabled = state != 0u;
+}
 
 /* Threads are represented by plain structures here; only the pieces the
  * scheduler touches are implemented. */
@@ -119,13 +165,21 @@ const char *o0_thread_name(const o0_thread_t *thread) {
     return thread != NULL ? thread->name : "";
 }
 
+/* Mirrors kernel/src/thread.c: only a blocked thread that has already left its
+ * stack may be queued; anything else records the wake for the transition to
+ * consume. */
 void o0_thread_wake(struct o0_thread *thread) {
-    if (thread == NULL || thread->state != O0_THREAD_BLOCKED) {
+    if (thread == NULL) {
         return;
     }
-    thread->state = O0_THREAD_READY;
-    thread->block_reason = O0_BLOCK_NONE;
-    o0_sched_enqueue(thread);
+    if (thread->state == O0_THREAD_BLOCKED &&
+        (thread->wake_state & O0_WAKE_OFFPUB) != 0u) {
+        thread->state = O0_THREAD_READY;
+        thread->block_reason = O0_BLOCK_NONE;
+        o0_sched_enqueue(thread);
+        return;
+    }
+    thread->wake_state |= O0_WAKE_PENDING;
 }
 
 #include "../kernel/src/sched.c"
@@ -179,6 +233,16 @@ static void reset_scheduler(void) {
     switches = 0;
     idle_calls = 0;
     thread_tick_calls = 0;
+    host_if_enabled = true;
+    host_tick_armed = false;
+    host_arm_ready_thread = false;
+    host_probe_switch_if = false;
+    switch_entry_if_enabled = 0;
+    ticks_in_switch = 0;
+    nested_switches = 0;
+    host_in_switch = 0;
+    host_fake_sp = 0;
+    host_late_thread = NULL;
     for (uint32_t i = 0; i < O0_MAX_CPUS; ++i) {
         o0_cpu_local[i].online = 1;
         o0_cpu_local[i].tss_ready = 0;
@@ -307,8 +371,8 @@ static void test_per_cpu_migration(void) {
     ASSERT(o0_sched_ready_count_cpu(0) == 1, "source queue not decremented");
     ASSERT(o0_sched_ready_count_cpu(1) == 1, "target queue not incremented");
 
-    ASSERT(o0_thread_migrate(a, 1) == O0_ENOTSUP ||
-           o0_thread_migrate(a, 1) == O0_OK, "migration result invalid");
+    o0_status again = o0_thread_migrate(a, 1);
+    ASSERT(again == O0_ENOTSUP || again == O0_OK, "migration result invalid");
     PASS();
 }
 
@@ -370,6 +434,98 @@ static void test_user_thread_placement(void) {
     PASS();
 }
 
+static void test_switch_atomicity(void) {
+    TEST("context switch masks interrupts");
+    reset_scheduler();
+
+    /* The idle loop picks `next`. While the CPU is between publishing `next`
+     * as current and running on its stack, another CPU makes `late` ready and
+     * a timer tick arrives. If the switch did not mask interrupts, the tick
+     * would preempt the thread that is not yet running, re-enter the
+     * scheduler, and save this CPU's live frame into `next->rsp`. */
+    struct o0_thread *next = make_thread("next", 0);
+    next->vruntime = 5000;
+    struct o0_thread *late = make_thread("late", 0);
+    late->vruntime = 100;
+    o0_sched_enqueue(next);
+    host_late_thread = late;
+    host_arm_ready_thread = true;
+    host_tick_armed = true;
+    host_probe_switch_if = true;
+    o0_sched_set_preemption(true);
+
+    o0_sched_idle_step();
+
+    ASSERT(switch_entry_if_enabled == 0,
+           "the context switch was entered with interrupts enabled");
+    ASSERT(ticks_in_switch == 0, "a timer tick ran inside the context switch");
+    ASSERT(nested_switches == 0, "the scheduler re-entered the context switch");
+    ASSERT(next->rsp == 0x1000,
+           "the incoming thread's saved stack pointer was overwritten");
+    ASSERT(o0_sched_current() == next,
+           "the thread that was switched to must be current");
+    ASSERT(next->state == O0_THREAD_RUNNING,
+           "the incoming thread must be running");
+    ASSERT(o0_sched_ready_count_cpu(0) == 1,
+           "only the late thread should be queued");
+    PASS();
+}
+
+/* A wake that arrives before the target reaches o0_sched_block() must not be
+ * lost. The waker records it in wake_state, and the block consumes it and
+ * returns without sleeping. */
+static void test_pending_wake(void) {
+    TEST("wake before block is not lost");
+    reset_scheduler();
+
+    struct o0_thread *target = make_thread("target", 0);
+    o0_sched_enqueue(target);
+    o0_sched_yield();
+    ASSERT(o0_sched_current() == target, "target should be running");
+
+    /* Another CPU wakes it while it is still RUNNING: nothing to enqueue yet. */
+    uint32_t ready_before = o0_sched_ready_count();
+    o0_thread_wake(target);
+    ASSERT(target->state == O0_THREAD_RUNNING,
+           "a running thread must not be made ready by a wake");
+    ASSERT(o0_sched_ready_count() == ready_before,
+           "a wake must not queue a thread that is already running");
+
+    /* The target now blocks. The recorded wake has to be consumed instead of
+     * sleeping through it, or the waker's signal is lost forever. */
+    o0_sched_block(O0_BLOCK_MUTEX);
+    ASSERT(o0_sched_current() == target,
+           "a pending wake must keep the thread running");
+    ASSERT(target->state == O0_THREAD_RUNNING,
+           "the thread must not be left blocked after a pending wake");
+    ASSERT((target->wake_state & O0_WAKE_PENDING) == 0u,
+           "the pending wake must be consumed");
+    PASS();
+}
+
+/* The other half of the handshake: once a blocked thread is published as
+ * off-stack, a wake queues it directly instead of recording a wake that nobody
+ * would consume. */
+static void test_wake_after_publish(void) {
+    TEST("blocked thread is queued once it is off its stack");
+    reset_scheduler();
+
+    struct o0_thread *waiter = make_thread("waiter", 0);
+    o0_sched_enqueue(waiter);
+    struct o0_thread *blocker = o0_sched_current();
+    o0_sched_block(O0_BLOCK_SLEEP);
+    ASSERT(o0_sched_current() == waiter, "the waiter should be running");
+    ASSERT(blocker->state == O0_THREAD_BLOCKED, "blocker should be blocked");
+    ASSERT((blocker->wake_state & O0_WAKE_OFFPUB) != 0u,
+           "the publisher must mark the blocked thread off-stack");
+
+    o0_thread_wake(blocker);
+    ASSERT(blocker->state == O0_THREAD_READY,
+           "an off-stack blocked thread must be made ready by a wake");
+    ASSERT(o0_sched_ready_count() == 1u, "the woken thread must be queued");
+    PASS();
+}
+
 int main(void) {
     printf("Ozero scheduler unit tests\n\n");
 
@@ -380,6 +536,9 @@ int main(void) {
     test_tick_and_preemption();
     test_timeslice_rotation();
     test_user_thread_placement();
+    test_switch_atomicity();
+    test_pending_wake();
+    test_wake_after_publish();
 
     printf("\n%d test(s) run, %d failure(s)\n", tests_run, failures);
     return failures == 0 ? 0 : 1;

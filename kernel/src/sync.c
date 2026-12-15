@@ -135,6 +135,7 @@ void o0_mutex_init(o0_mutex_t *mutex) {
         mutex->locked = 0;
         mutex->reserved = 0;
         mutex->waiters = NULL;
+        o0_spin_init(&mutex->guard);
     }
 }
 
@@ -145,8 +146,10 @@ void o0_mutex_lock(o0_mutex_t *mutex) {
 
     for (;;) {
         o0_irq_state_t irq = o0_irq_save();
+        o0_spin_lock(&mutex->guard);
         if (mutex->locked == 0) {
             mutex->locked = 1;
+            o0_spin_unlock(&mutex->guard);
             o0_irq_restore(irq);
             return;
         }
@@ -155,6 +158,7 @@ void o0_mutex_lock(o0_mutex_t *mutex) {
         if (self == NULL) {
             /* No scheduler: spin until the lock looks free and then go round the
              * loop again, so the acquisition itself still happens above. */
+            o0_spin_unlock(&mutex->guard);
             o0_irq_restore(irq);
             while (__atomic_load_n(&mutex->locked, __ATOMIC_ACQUIRE) != 0) {
                 o0_cpu_relax();
@@ -162,12 +166,25 @@ void o0_mutex_lock(o0_mutex_t *mutex) {
             continue;
         }
 
-        self->wait_next = (struct o0_thread *)mutex->waiters;
-        mutex->waiters = self;
+        /* Queue once. A spurious wake (a wake that arrived before this block,
+         * or a lock stolen between the wake and this thread running) leaves the
+         * thread on the list, and the loop re-checks the lock instead of
+         * assuming it was handed ownership. */
+        bool queued = false;
+        for (struct o0_thread *t = (struct o0_thread *)mutex->waiters;
+             t != NULL; t = t->wait_next) {
+            if (t == self) {
+                queued = true;
+                break;
+            }
+        }
+        if (!queued) {
+            self->wait_next = (struct o0_thread *)mutex->waiters;
+            mutex->waiters = self;
+        }
+        o0_spin_unlock(&mutex->guard);
         o0_sched_block(O0_BLOCK_MUTEX);
         o0_irq_restore(irq);
-        /* Ownership was handed to this thread by the unlock path. */
-        return;
     }
 }
 
@@ -176,10 +193,12 @@ bool o0_mutex_trylock(o0_mutex_t *mutex) {
         return false;
     }
     o0_irq_state_t irq = o0_irq_save();
+    o0_spin_lock(&mutex->guard);
     bool acquired = mutex->locked == 0;
     if (acquired) {
         mutex->locked = 1;
     }
+    o0_spin_unlock(&mutex->guard);
     o0_irq_restore(irq);
     return acquired;
 }
@@ -190,14 +209,19 @@ void o0_mutex_unlock(o0_mutex_t *mutex) {
     }
 
     o0_irq_state_t irq = o0_irq_save();
+    o0_spin_lock(&mutex->guard);
     struct o0_thread *waiter = (struct o0_thread *)mutex->waiters;
     if (waiter != NULL) {
         mutex->waiters = waiter->wait_next;
         waiter->wait_next = NULL;
-        /* Direct handoff: the mutex stays locked for the waiter. */
+    }
+    /* Release, then wake. The woken thread re-checks the lock and takes it
+     * itself, so a wake that is lost, duplicated or stolen can never leave the
+     * mutex owned by a thread that is not running. */
+    mutex->locked = 0;
+    o0_spin_unlock(&mutex->guard);
+    if (waiter != NULL) {
         o0_thread_wake(waiter);
-    } else {
-        mutex->locked = 0;
     }
     o0_irq_restore(irq);
 }

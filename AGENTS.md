@@ -24,6 +24,28 @@ Agents MUST follow these rules:
 
 If a proposal would violate any of these rules, **do not implement it**. Flag the conflict, explain the consequences, and present an Ozero-native alternative for review.
 
+## Build, test and validation commands
+
+```sh
+make kernel            # freestanding kernel build
+make iso               # BIOS/UEFI hybrid ISO (downloads pinned Limine once)
+make test              # host unit tests, all suites
+make test-sanitize     # the same suites under ASan/UBSan
+bash tools/qemu-smoke.sh                          # BIOS, qemu64, -smp 1
+QEMU_SMP=2 bash tools/qemu-smoke.sh               # SMP boot assertion
+bash tools/scheduler-stress.sh 8                  # CPU model x -smp stress sweep
+python3 tools/cpu-bench.py --runs 5 --smp 2 --out results.json
+```
+
+Never rebuild the ISO while a QEMU sweep is running: the sweep opens the ISO
+file at boot, and replacing it mid-run corrupts the cell.
+
+Scheduler faults are diagnosed from the serial log. `OZERO: EXCEPTION ...`
+prints the faulting vector, rip, cr2 and the per-CPU scheduler state;
+`o0_thread_dump_all()` prints every live thread slot. When a boot hangs without
+a message, treat the log as evidence: compare its size and last marker with a
+passing boot of the same cell before changing code.
+
 ## Engineering and research discipline
 
 - Inspect the current branch, code and documentation before making claims or changes. Do not assume old status reports describe the current tree.

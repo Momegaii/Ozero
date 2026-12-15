@@ -47,14 +47,21 @@ void o0_spin_lock(o0_spinlock_t *lock);
 bool o0_spin_trylock(o0_spinlock_t *lock);
 void o0_spin_unlock(o0_spinlock_t *lock);
 
-/* Mutex. Not recursive; ownership is the thread that locked it. */
+/* Mutex. Not recursive; ownership is the thread that locked it.
+ *
+ * `guard` serialises the state and the waiter list across CPUs. Interrupt
+ * masking alone is not enough: two CPUs can lock and unlock the same mutex at
+ * the same time, and a waiter list that is pushed and popped without a common
+ * lock loses waiters. The guard is held for a handful of instructions and
+ * never across a block. */
 typedef struct o0_mutex {
     volatile uint32_t locked;
     uint32_t reserved;
     void *waiters;
+    o0_spinlock_t guard;
 } o0_mutex_t;
 
-#define O0_MUTEX_INIT { 0u, 0u, NULL }
+#define O0_MUTEX_INIT { 0u, 0u, NULL, { 0u, 0u, 0u, 0u } }
 
 void o0_mutex_init(o0_mutex_t *mutex);
 void o0_mutex_lock(o0_mutex_t *mutex);

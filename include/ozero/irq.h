@@ -59,6 +59,26 @@ uint64_t o0_irq_vector_count(o0_vector_t vector);
 o0_irq_state_t o0_irq_save(void);
 void o0_irq_restore(o0_irq_state_t state);
 
+/* Per-CPU delivery accounting. Counted by the CPU that receives the interrupt,
+ * before the handler runs. `timer` must equal the scheduler tick count on that
+ * CPU: that equality is what proves the tick actually came from an interrupt. */
+struct o0_irq_cpu_stats {
+    uint64_t total;
+    uint64_t timer;
+    uint64_t ipi;
+    uint64_t device;
+    uint64_t unexpected;
+};
+
+bool o0_irq_cpu_stats(uint32_t cpu, struct o0_irq_cpu_stats *out);
+void o0_irq_report(void);
+
+/* Called from the delivery paths. Not for driver code. */
+void o0_irq_account_timer(void);
+void o0_irq_account_ipi(void);
+void o0_irq_account_device(void);
+void o0_irq_account_unexpected(void);
+
 #ifdef __cplusplus
 }
 #endif

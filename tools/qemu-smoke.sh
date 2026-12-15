@@ -66,18 +66,38 @@ esac
 mkdir -p "$(dirname "$LOG")" "$(dirname "$DEBUG_LOG")"
 rm -f "$LOG" "$DEBUG_LOG"
 
+# The kernel halts after the last marker by design, so QEMU never exits on its
+# own. Stop it as soon as the final marker is in the log: waiting out the full
+# timeout on every cell makes the matrix slow and leaves stray QEMU processes
+# when the timeout only sends SIGTERM.
+FINAL_MARKER="OZERO: wave3 self-test complete"
 set +e
-timeout "${TIMEOUT_SECONDS}s" "$QEMU" \
+"$QEMU" \
     -machine q35 -cpu "$CPU_MODEL" -smp "$SMP" -m 512M "${firmware_args[@]}" \
     -cdrom "$ISO" -boot d "${EXTRA_ARGS[@]}" \
     -display none -serial "file:$LOG" -monitor none \
     -no-reboot -no-shutdown \
-    -d int,in_asm,guest_errors,cpu_reset -D "$DEBUG_LOG"
+    -d int,guest_errors,cpu_reset -D "$DEBUG_LOG" &
+qemu_pid=$!
+deadline=$((SECONDS + TIMEOUT_SECONDS))
+while kill -0 "$qemu_pid" 2>/dev/null; do
+    if grep -q "$FINAL_MARKER" "$LOG" 2>/dev/null; then
+        break
+    fi
+    if (( SECONDS >= deadline )); then
+        echo "warning: boot did not reach '$FINAL_MARKER' in ${TIMEOUT_SECONDS}s" >&2
+        break
+    fi
+    sleep 0.2
+done
+kill "$qemu_pid" 2>/dev/null
+wait "$qemu_pid" 2>/dev/null
 status=$?
 set -e
 
-# A healthy kernel deliberately halts forever; timeout's 124 is expected.
-if [[ "$status" -ne 124 && "$status" -ne 0 ]]; then
+# 0: QEMU exited by itself. 143: stopped by this script after the marker or the
+# timeout. 124: a wrapper timeout fired. All three are judged by the markers.
+if [[ "$status" -ne 124 && "$status" -ne 143 && "$status" -ne 0 ]]; then
     echo "error: QEMU exited with status $status" >&2
     echo "--- guest serial output ---" >&2
     cat "$LOG" >&2 || true

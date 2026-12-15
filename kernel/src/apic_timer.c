@@ -12,6 +12,7 @@
 
 #include "ozero/apic_timer.h"
 #include "ozero/cpu.h"
+#include "ozero/irq.h"
 #include "ozero/lapic.h"
 #include "ozero/status.h"
 
@@ -73,6 +74,7 @@ o0_status o0_apic_timer_start_ap(void) {
 
 void x86_apic_timer_dispatch(void *frame) {
     (void)frame;
+    o0_irq_account_timer();
     o0_lapic_eoi();
     o0_sched_tick();
 }

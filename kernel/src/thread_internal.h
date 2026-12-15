@@ -63,6 +63,12 @@ struct o0_thread {
     uint64_t user_arg1;
     uint64_t user_arg2;
     int64_t wake_status;
+    /* Wake handshake. O0_WAKE_PENDING records a wake that arrived before the
+     * thread was in a state that could accept it; O0_WAKE_OFFPUB is set once
+     * the thread has actually left its stack, after which a waker may queue it
+     * directly. Both are updated with atomics, never with a plain store: a
+     * waker on another CPU can run at any point. */
+    uint32_t wake_state;
 
     uint64_t wake_tick;
     int exit_status;
@@ -109,6 +115,12 @@ struct o0_process {
 struct o0_thread *o0_thread_alloc_slot(void);
 void o0_thread_release_slot(struct o0_thread *thread);
 void o0_thread_reap_detached(void);
+/* Wake handshake bits (struct o0_thread::wake_state). */
+#define O0_WAKE_PENDING 1u
+#define O0_WAKE_OFFPUB 2u
+
+/* Prints every live thread slot; for timeout diagnostics. */
+void o0_thread_dump_all(void);
 /* Frees the kernel stack and, when the last thread leaves, the process and its
  * user address space. The thread must not be running. */
 void o0_thread_free_resources(struct o0_thread *thread);
@@ -119,6 +131,14 @@ void o0_thread_tick(uint64_t now);
 /* Called by the thread that is running now; publishes the threads that the
  * previous occupant of this CPU retired. */
 void o0_sched_publish_deferred(void);
+
+/* Called by a fresh thread's trampoline: it did not resume in the switch_to()
+ * frame that started it, so it clears the per-CPU switch marker. */
+void o0_sched_switch_landed(void);
+
+/* One idle-loop iteration: run the next ready thread, or halt until an
+ * interrupt. The context switch masks interrupts itself. */
+void o0_sched_idle_step(void);
 
 /* Prints the scheduler's own symbol addresses and the current thread state for
  * a fault report. */
@@ -163,10 +183,23 @@ void o0_sched_yield(void);
 void o0_sched_block(uint32_t reason);
 void o0_sched_tick(void);
 uint64_t o0_sched_ticks(void);
+/* Total context switches since boot, all CPUs. */
+uint64_t o0_sched_switch_count(void);
+uint64_t o0_sched_cpu_switch_count(uint32_t cpu);
+/* Turns the load balancer on or off. Off is for measurement windows only. */
+void o0_sched_set_balancing(bool enabled);
+bool o0_sched_balancing_enabled(void);
 void o0_sched_set_hz(uint32_t hz);
 uint32_t o0_sched_hz(void);
 uint32_t o0_sched_ready_count(void);
 uint32_t o0_sched_ready_count_cpu(uint32_t cpu);
+/* Threads retired on this CPU and not yet published. */
+uint32_t o0_sched_deferred_depth(uint32_t cpu);
+/* Non-zero while this CPU is inside a context switch. */
+uint32_t o0_sched_switch_depth(uint32_t cpu);
+/* True when every online CPU has published all retirements and is outside a
+ * switch. Used by the lifecycle stress phase. */
+bool o0_sched_quiescent(void);
 void o0_sched_set_preemption(bool enabled);
 bool o0_sched_preemption_enabled(void);
 void o0_sched_note_resume(struct o0_thread *thread);

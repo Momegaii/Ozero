@@ -42,8 +42,11 @@ static bool thread_system_ready;
 /* Entry point for a fresh thread: interrupts are still disabled by the context
  * switch. User threads enter ring 3; kernel threads call their entry normally. */
 static void o0_thread_trampoline(void) {
-    /* First run of a fresh thread: publish whatever the previous occupant of
-     * this CPU retired before the switch that brought us here. */
+    /* First run of a fresh thread: the switch that brought us here masked
+     * interrupts and set the depth marker, which this thread now owns. Publish
+     * whatever the previous occupant of this CPU retired before enabling
+     * interrupts. */
+    o0_sched_switch_landed();
     o0_sched_publish_deferred();
     __asm__ volatile ("sti" : : : "memory");
 
@@ -78,6 +81,7 @@ bool o0_thread_init_system(void) {
         thread_table[i].kstack_pages = 0;
         thread_table[i].kernel_stack_top = 0;
         thread_table[i].user = false;
+        thread_table[i].wake_state = 0;
         thread_table[i].name[0] = '\0';
     }
     for (size_t i = 0; i < O0_MAX_PROCESSES; ++i) {
@@ -158,6 +162,7 @@ void o0_thread_release_slot(struct o0_thread *thread) {
     thread->user_arg1 = 0;
     thread->user_arg2 = 0;
     thread->wake_status = 0;
+    thread->wake_state = 0;
     thread->detached = false;
     thread->exited = false;
     thread->joined = false;
@@ -197,25 +202,50 @@ static void copy_name(char *dst, size_t capacity, const char *src) {
     dst[i] = '\0';
 }
 
-static void make_ready(struct o0_thread *thread) {
-    if (thread == NULL || thread->state != O0_THREAD_BLOCKED) {
-        return;
-    }
-    thread->state = O0_THREAD_READY;
-    thread->block_reason = O0_BLOCK_NONE;
-    o0_sched_enqueue(thread);
-}
-
-void o0_thread_wake(struct o0_thread *thread) {
-    make_ready(thread);
-}
-
-void o0_thread_wake_result(struct o0_thread *thread, int64_t status) {
+/* Wakes a blocked thread, or records the wake if it has not blocked yet.
+ * Without the second case a waker on another CPU can pass between the
+ * target's condition check and its o0_sched_block(), and the wake is lost:
+ * the target then sleeps forever and, for the mutex, owns a lock nobody will
+ * release. */
+static void wake_locked(struct o0_thread *thread, bool have_status,
+                        int64_t status) {
     if (thread == NULL) {
         return;
     }
-    thread->wake_status = status;
-    make_ready(thread);
+    if (have_status) {
+        thread->wake_status = status;
+    }
+    for (;;) {
+        uint32_t state = __atomic_load_n(&thread->wake_state, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) == O0_THREAD_BLOCKED &&
+            (state & O0_WAKE_OFFPUB) != 0u) {
+            /* The thread has left its stack: queueing it now cannot run it on
+             * two CPUs. */
+            thread->state = O0_THREAD_READY;
+            thread->block_reason = O0_BLOCK_NONE;
+            o0_sched_enqueue(thread);
+            return;
+        }
+        /* Still running, or blocked but not yet off its stack. Record the wake
+         * for whoever completes the transition. */
+        if (__atomic_compare_exchange_n(&thread->wake_state, &state,
+                                        state | O0_WAKE_PENDING, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
+}
+
+void o0_thread_wake(struct o0_thread *thread) {
+    o0_irq_state_t irq = o0_irq_save();
+    wake_locked(thread, false, 0);
+    o0_irq_restore(irq);
+}
+
+void o0_thread_wake_result(struct o0_thread *thread, int64_t status) {
+    o0_irq_state_t irq = o0_irq_save();
+    wake_locked(thread, true, status);
+    o0_irq_restore(irq);
 }
 
 int64_t o0_thread_block_result(void) {
@@ -443,6 +473,7 @@ O0_NODISCARD o0_status o0_thread_create(o0_process_t *proc,
     thread->user_arg1 = user ? attr->user_arg1 : 0;
     thread->user_arg2 = user ? attr->user_arg2 : 0;
     thread->wake_status = 0;
+    thread->wake_state = 0;
     thread->detached = (attr->flags & O0_THREAD_FLAG_DETACHED) != 0;
     thread->wake_tick = 0;
     thread->exit_status = 0;
@@ -502,6 +533,39 @@ void o0_thread_free_resources(struct o0_thread *thread) {
         if (destroy_proc) {
             o0_process_destroy(proc);
         }
+    }
+}
+
+/* Prints every live thread slot. Used when boot validation gives up waiting,
+ * so a hang names the thread and state that caused it instead of a bare
+ * timeout. */
+void o0_thread_dump_all(void) {
+    for (size_t i = 0; i < O0_MAX_THREADS; ++i) {
+        struct o0_thread *thread = &thread_table[i];
+        if (thread->state == O0_THREAD_UNUSED) {
+            continue;
+        }
+        o0_serial_puts("OZERO: thread dump id=");
+        o0_serial_dec(thread->id);
+        o0_serial_puts(" name=");
+        o0_serial_puts(thread->name[0] != '\0' ? thread->name : "?");
+        o0_serial_puts(" state=");
+        o0_serial_dec(thread->state);
+        o0_serial_puts(" block=");
+        o0_serial_dec(thread->block_reason);
+        o0_serial_puts(" cpu=");
+        o0_serial_dec(thread->cpu);
+        o0_serial_puts(" detached=");
+        o0_serial_dec(thread->detached ? 1u : 0u);
+        o0_serial_puts(" joined=");
+        o0_serial_dec(thread->joined ? 1u : 0u);
+        o0_serial_puts(" offcpu=");
+        o0_serial_dec(thread->off_cpu ? 1u : 0u);
+        o0_serial_puts(" wakestate=");
+        o0_serial_dec(thread->wake_state);
+        o0_serial_puts(" ticks=");
+        o0_serial_dec(thread->cpu_ticks);
+        o0_serial_puts("\n");
     }
 }
 
@@ -583,7 +647,7 @@ O0_NORETURN void o0_thread_exit(int status) {
              * marks the thread joined. o0_thread_reap_detached() skips any
              * thread with a joiner, so the slot cannot be freed and reused
              * under the joiner. */
-            make_ready(waiter);
+            o0_thread_wake(waiter);
         }
     }
     o0_irq_restore(irq);

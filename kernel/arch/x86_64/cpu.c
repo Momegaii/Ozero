@@ -369,7 +369,26 @@ uint64_t o0_rdtsc(void) {
     return ((uint64_t)hi<<32)|lo;
 }
 void o0_cpu_relax(void) { __asm__ volatile ("pause" ::: "memory"); }
-void o0_cpu_idle(void) { __asm__ volatile ("sti; hlt" ::: "memory"); }
+
+/* Halt accounting: one increment per idle-loop halt. A CPU that is idle must
+ * halt, and the tick that wakes it must be visible in the interrupt counters,
+ * so this pairs with the scheduler's idle-tick counter in cpu_verify.c. */
+static uint64_t cpu_halts[O0_MAX_CPUS];
+
+void o0_cpu_idle(void) {
+    uint32_t cpu = o0_cpu_index();
+    if (cpu < O0_MAX_CPUS) {
+        __atomic_add_fetch(&cpu_halts[cpu], 1u, __ATOMIC_RELAXED);
+    }
+    __asm__ volatile ("sti; hlt" ::: "memory");
+}
+
+uint64_t o0_cpu_halt_count(uint32_t cpu) {
+    if (cpu >= O0_MAX_CPUS) {
+        return 0u;
+    }
+    return __atomic_load_n(&cpu_halts[cpu], __ATOMIC_ACQUIRE);
+}
 O0_NORETURN void o0_cpu_halt_forever(void) {
     for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
 }

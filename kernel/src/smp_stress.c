@@ -223,8 +223,13 @@ o0_status o0_smp_concurrency_stress(void) {
             o0_serial_puts("OZERO: smp stress FAILED thread creation\n");
             return O0_ENOMEM;
         }
-        if (o0_thread_migrate(thread, target_cpu) != O0_OK) {
-            o0_serial_puts("OZERO: smp stress FAILED migration\n");
+        o0_status migrated = o0_thread_migrate(thread, target_cpu);
+        if (migrated != O0_OK) {
+            o0_serial_puts("OZERO: smp stress FAILED migration cpu=");
+            o0_serial_dec(target_cpu);
+            o0_serial_puts(" status=");
+            o0_serial_int((int64_t)migrated);
+            o0_serial_puts("\n");
             return O0_EINVAL;
         }
         stress_workers[i] = thread;

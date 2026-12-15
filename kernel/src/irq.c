@@ -8,12 +8,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ozero/cpu.h"
+#include "ozero/cpu_local.h"
 #include "ozero/ioapic.h"
 #include "ozero/irq.h"
 #include "ozero/lapic.h"
 #include "ozero/status.h"
 #include "ozero/types.h"
 
+#include "serial.h"
 #include "thread_internal.h"
 
 #define O0_IRQ_LINES 16u
@@ -42,6 +45,75 @@ static struct o0_vector_slot vector_table[O0_VECTOR_COUNT];
 static uint8_t vector_bitmap[O0_VECTOR_COUNT / 8u];
 static bool dispatch_ready;
 
+/* Per-CPU delivery accounting. The counter is incremented by the CPU that
+ * receives the interrupt, before the handler runs, so it records delivery and
+ * not handler behaviour. `timer` must equal the scheduler's own tick count on
+ * every CPU; that equality is the delivery check in cpu_verify.c. */
+enum o0_irq_class {
+    O0_IRQ_CLASS_TIMER = 0,
+    O0_IRQ_CLASS_IPI = 1,
+    O0_IRQ_CLASS_DEVICE = 2,
+    O0_IRQ_CLASS_UNEXPECTED = 3,
+    O0_IRQ_CLASS_COUNT = 4
+};
+
+static uint64_t irq_class_counts[O0_MAX_CPUS][O0_IRQ_CLASS_COUNT];
+
+static void account_irq(uint32_t cls) {
+    uint32_t cpu = o0_cpu_index();
+    if (cpu < O0_MAX_CPUS && cls < O0_IRQ_CLASS_COUNT) {
+        __atomic_add_fetch(&irq_class_counts[cpu][cls], 1u, __ATOMIC_RELAXED);
+    }
+}
+
+void o0_irq_account_timer(void) { account_irq(O0_IRQ_CLASS_TIMER); }
+void o0_irq_account_ipi(void) { account_irq(O0_IRQ_CLASS_IPI); }
+void o0_irq_account_device(void) { account_irq(O0_IRQ_CLASS_DEVICE); }
+void o0_irq_account_unexpected(void) { account_irq(O0_IRQ_CLASS_UNEXPECTED); }
+
+bool o0_irq_cpu_stats(uint32_t cpu, struct o0_irq_cpu_stats *out) {
+    if (cpu >= O0_MAX_CPUS || out == NULL) {
+        return false;
+    }
+    out->timer = __atomic_load_n(&irq_class_counts[cpu][O0_IRQ_CLASS_TIMER],
+                                 __ATOMIC_ACQUIRE);
+    out->ipi = __atomic_load_n(&irq_class_counts[cpu][O0_IRQ_CLASS_IPI],
+                               __ATOMIC_ACQUIRE);
+    out->device = __atomic_load_n(&irq_class_counts[cpu][O0_IRQ_CLASS_DEVICE],
+                                  __ATOMIC_ACQUIRE);
+    out->unexpected =
+        __atomic_load_n(&irq_class_counts[cpu][O0_IRQ_CLASS_UNEXPECTED],
+                        __ATOMIC_ACQUIRE);
+    out->total = out->timer + out->ipi + out->device + out->unexpected;
+    return true;
+}
+
+void o0_irq_report(void) {
+    for (uint32_t cpu = 0u; cpu < O0_MAX_CPUS; ++cpu) {
+        if (__atomic_load_n(&o0_cpu_local[cpu].online, __ATOMIC_ACQUIRE) == 0 &&
+            cpu != 0u) {
+            continue;
+        }
+        struct o0_irq_cpu_stats stats;
+        if (!o0_irq_cpu_stats(cpu, &stats)) {
+            continue;
+        }
+        o0_serial_puts("OZERO: irq cpu=");
+        o0_serial_dec(cpu);
+        o0_serial_puts(" total=");
+        o0_serial_dec(stats.total);
+        o0_serial_puts(" timer=");
+        o0_serial_dec(stats.timer);
+        o0_serial_puts(" ipi=");
+        o0_serial_dec(stats.ipi);
+        o0_serial_puts(" device=");
+        o0_serial_dec(stats.device);
+        o0_serial_puts(" unexpected=");
+        o0_serial_dec(stats.unexpected);
+        o0_serial_puts("\n");
+    }
+}
+
 extern bool o0_pic_available(void);
 extern o0_status o0_pic_mask(uint32_t line);
 extern o0_status o0_pic_unmask(uint32_t line);
@@ -53,9 +125,6 @@ struct x86_64_interrupt_frame {
     uint64_t vector, error_code, rip, cs, rflags;
 };
 
-extern void o0_serial_puts(const char *text);
-extern void o0_serial_dec(uint64_t value);
-extern void o0_serial_hex(uint64_t value);
 
 void o0_irq_dispatch_init(void) {
     for (size_t i = 0; i < O0_IRQ_LINES; ++i) {
@@ -98,6 +167,7 @@ void x86_irq_dispatch(struct x86_64_interrupt_frame *frame) {
      * acknowledge step, just the local APIC EOI. */
     if (vector >= O0_VECTOR_DEVICE_FIRST &&
         vector < O0_VECTOR_FIRST + O0_VECTOR_COUNT) {
+        o0_irq_account_device();
         if (o0_lapic_available()) {
             o0_lapic_eoi();
         }
@@ -110,6 +180,7 @@ void x86_irq_dispatch(struct x86_64_interrupt_frame *frame) {
     }
 
     if (vector < O0_VECTOR_FIRST || vector >= O0_VECTOR_FIRST + O0_IRQ_LINES) {
+        o0_irq_account_unexpected();
         if (dispatch_ready) {
             o0_serial_puts("OZERO: unexpected interrupt vector=");
             o0_serial_dec(vector);
@@ -120,6 +191,11 @@ void x86_irq_dispatch(struct x86_64_interrupt_frame *frame) {
 
     uint32_t line = (uint32_t)(vector - O0_VECTOR_FIRST);
     ++irq_counts[line];
+    if (line == 0u) {
+        o0_irq_account_timer();
+    } else {
+        o0_irq_account_device();
+    }
 
     /* Acknowledge the controller before the handler runs so a slow handler
      * cannot lose the next interrupt. Spurious IRQ7/IRQ15 are not detected

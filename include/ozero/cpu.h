@@ -136,6 +136,8 @@ uint32_t o0_cpu_apic_id(uint32_t cpu);
 uint64_t o0_rdtsc(void);
 void o0_cpu_relax(void);
 void o0_cpu_idle(void); /* hlt; returns when an interrupt is delivered */
+/* Number of times this CPU entered the halt state in its idle loop. */
+uint64_t o0_cpu_halt_count(uint32_t cpu);
 O0_NORETURN void o0_cpu_halt_forever(void);
 
 #ifdef __cplusplus

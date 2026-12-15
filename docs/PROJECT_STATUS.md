@@ -1,6 +1,6 @@
 # Ozero Project Status
 
-Last updated: 2026-11-27  
+Last updated: 2026-12-15  
 Current stage: **Stage 6 — Native graphical application environment (active).** Stage 6 desktop UI is implemented, host-tested, and QEMU-verified (BIOS + UEFI/OVMF). Stage 5 is closed as the software-foundation milestone; physical GPU execution and vendor-specific acceleration backends remain deferred. See docs/stage6.md for the Stage 6 phase breakdown and acceptance criteria.
 
 ## Repository baseline
@@ -11,6 +11,51 @@ Current stage: **Stage 6 — Native graphical application environment (active).*
 - `main` is the only branch of record. All Stage 1–6 work and hardening Waves 1–3 and 5.0 are merged into it.
 - Current state, evidence types and open items: [docs/handoff.md](handoff.md).
 - Wave 4 (storage and filesystem) directive and gate: [docs/wave4.md](wave4.md).
+
+## Scheduler correctness — Issue #21 (2026-12-15)
+
+P0.1 scheduler/context-switch corruption is fixed. ADR 0026 records the
+diagnosis, the rejected designs and the evidence.
+
+- **Cause.** Deferred thread publication ran on the incoming thread's stack
+  while clearing the *outgoing* CPU's switch marker, so a thread resumed on a
+  different CPU left that CPU marked "inside a switch" and the next switch
+  panicked (`context switch re-entered`). Two further defects were found and
+  fixed: a wake that arrived between a waiter's condition check and
+  `o0_sched_block` was lost, and detached threads were only reclaimed from the
+  BSP tick and the AP idle loop, so a detached thread that exited on a busy AP
+  was never freed.
+- **Fix.** `switch_to()` masks interrupts across the whole switch, refuses
+  re-entry per CPU (`switch_depth`), marks the run queue's current thread
+  before the stack changes, and publishes deferred retirements in the
+  *resuming* CPU's epilogue. A blocked thread is retired before it switches,
+  and a waker queues it only after the publisher proves it left its stack
+  (`wake_state`: `O0_WAKE_PENDING` / `O0_WAKE_OFFPUB`). `take_next()` claims
+  the thread it picks, so a concurrent migration cannot queue it on a second
+  CPU. The blocking mutex guards its state and waiter list with a spinlock and
+  re-checks ownership after every wake. Every CPU reaps its own detached
+  threads on its own tick.
+- **Regression coverage.** `tests/sched_test.c` gains three tests: the switch
+  masks interrupts and refuses a nested switch, a wake that arrives before the
+  block is consumed rather than lost, and a blocked thread is queued only after
+  the publisher marks it off-stack. Mutation-checked by breaking each fix and
+  observing the test fail.
+- **Validation.** `make test` passes with 0 failures. BIOS QEMU boots pass at
+  `-smp 1`, `-smp 2` and `-smp 4`. The final stress campaign
+  (`tools/scheduler-stress.sh 10`) ran 60 boots over `qemu64`, `Haswell-v1` and
+  `max` at `-smp 2` and `-smp 4`: 60 pass, 0 fail, 0 timeout.
+- **New boot evidence.** `OZERO: lifecycle ...`, `OZERO: cpu accounting ...`,
+  `OZERO: idle efficiency ...`, `OZERO: irq cpu=...` and `OZERO: bench ...`.
+  A validation phase that stops making progress for 20 s now prints the thread
+  table and the per-CPU scheduler state before it panics, instead of hanging
+  silently.
+- **Benchmark and comparison.** `kernel/src/cpu_bench.c` runs eleven 20 ms
+  workloads on every boot; `tools/cpu-bench.py` aggregates repeated boots and
+  `tools/bench-compare.py` compares result files.
+  `docs/comparison/README.md` defines the matched-VM rules and the Linux and
+  Windows 8.1 payload. Only the Ozero side is collected; the Windows 8.1 and
+  Linux numbers are not collected in this workspace and no comparison is
+  claimed.
 
 ## Commit line of record (this workspace)
 

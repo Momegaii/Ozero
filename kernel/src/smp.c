@@ -21,6 +21,7 @@
 #include "ozero/cpu_local.h"
 #include "ozero/apic_timer.h"
 #include "ozero/gdt.h"
+#include "ozero/irq.h"
 #include "ozero/lapic.h"
 #include "ozero/mm.h"
 #include "ozero/smp.h"
@@ -68,6 +69,7 @@ static struct o0_cpu_local *local_for(uint32_t index) {
 
 void x86_apic_ipi_dispatch(void *frame) {
     (void)frame;
+    o0_irq_account_ipi();
     struct o0_cpu_local *local = o0_cpu_local_current();
     if (local != NULL) {
         if (__atomic_load_n(&local->tlb_pending, __ATOMIC_ACQUIRE) != 0) {

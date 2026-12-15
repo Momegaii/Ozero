@@ -67,6 +67,27 @@ It boots QEMU, takes a QMP `screendump`, checks the eight bar centres and both
 edges, and compares the FNV checksum with the kernel's log marker. `make check`
 runs the same check automatically when `qemu-system-x86_64` is installed.
 
+To sweep CPU models and CPU counts for the scheduler fault class (Issue #21):
+
+```sh
+bash tools/scheduler-stress.sh 8                  # 8 boots per CPU model and -smp cell
+STRESS_CPUS="qemu64 max" STRESS_SMPS="2 4" bash tools/scheduler-stress.sh 8
+```
+
+Do not rebuild the ISO while a sweep is running: each cell opens the ISO file at
+boot and replacing it mid-run corrupts the cell.
+
+To collect the CPU benchmark from repeated boots and compare it with another
+target:
+
+```sh
+python3 tools/cpu-bench.py --runs 5 --smp 2 --out docs/comparison/results/ozero-smp2.json
+python3 tools/bench-compare.py docs/comparison/results/ozero-smp2.json other.json
+```
+
+The workload set, the matched-VM rules and the Linux/Windows payload are in
+[docs/comparison/README.md](docs/comparison/README.md).
+
 For GDB debugging, run `make run-debug`, then connect GDB to `localhost:1234`.
 
 ## Serial / debug workflow
@@ -146,7 +167,8 @@ Press Ctrl+C to stop QEMU.
 - `arch/x86_64/`: architecture-specific implementation boundary.
 - `boot/`: Limine configuration and image integration.
 - `third_party/limine/`: official protocol header and license.
-- `tools/`: host-side checks and QEMU smoke test.
+- `tools/`: host-side checks, QEMU smoke test, scheduler stress sweep, CPU
+  benchmark collector and comparison, and the cross-OS benchmark payload.
 - `docs/`: architecture, roadmap, governance, decisions and the draft OzeroFS format.
 - `AGENTS.md`: mandatory project-wide instructions for every human and AI agent.
 

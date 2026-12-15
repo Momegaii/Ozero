@@ -29,7 +29,9 @@
 #include "ozero/endpoint.h"
 #include "ozero/boot.h"
 #include "ozero/cpu.h"
+#include "ozero/cpu_bench.h"
 #include "ozero/cpu_local.h"
+#include "ozero/cpu_verify.h"
 #include "ozero/fs.h"
 #include "ozero/gdt.h"
 #include "ozero/gpu.h"
@@ -53,6 +55,7 @@
 #include "ozero/status.h"
 #include "ozero/sync.h"
 #include "ozero/thread.h"
+#include "ozero/thread_stress.h"
 #include "ozero/uapi.h"
 #include "ozero/user.h"
 #include "ozero/vfs.h"
@@ -936,6 +939,20 @@ static int wave2_run_user(const char *name, const unsigned char *start,
     return status;
 }
 
+/* Set once boot validation and benchmarking finish. The desktop thread
+ * initialises first, then parks here so its compositor load cannot distort the
+ * measurements. */
+static volatile uint32_t desktop_go;
+
+/* Advances once per completed validation phase. The parked desktop thread
+ * watches it, so a phase that stops making progress is reported with the
+ * thread table instead of hanging the boot without a message. */
+static volatile uint32_t wave3_progress;
+
+static void wave3_step(void) {
+    __atomic_add_fetch(&wave3_progress, 1u, __ATOMIC_RELEASE);
+}
+
 static void wave3_self_test(void *arg);
 
 static void wave2_self_test(void *arg) {
@@ -1083,6 +1100,16 @@ static void wave3_wait_threads(uint32_t target) {
     uint64_t deadline = o0_sched_ticks() + (uint64_t)o0_sched_hz() * 3u;
     while (o0_thread_count() > target) {
         if (o0_sched_ticks() > deadline) {
+            o0_thread_dump_all();
+            o0_serial_puts("OZERO: deferred cpu0=");
+            o0_serial_dec(o0_sched_deferred_depth(0));
+            o0_serial_puts(" cpu1=");
+            o0_serial_dec(o0_sched_deferred_depth(1));
+            o0_serial_puts(" depth0=");
+            o0_serial_dec(o0_sched_switch_depth(0));
+            o0_serial_puts(" depth1=");
+            o0_serial_dec(o0_sched_switch_depth(1));
+            o0_serial_puts("\n");
             panic("wave3 detached child did not exit");
         }
         o0_thread_yield();
@@ -1414,13 +1441,31 @@ static void wave3_self_test(void *arg) {
         panic("ring-3 VFS acceptance failed");
     }
     o0_serial_puts("OZERO: VFS ring3 file syscalls OK\n");
+    wave3_step();
 
     wave3_smp_stress();
+    wave3_step();
     if (o0_smp_concurrency_stress() != O0_OK) {
         panic("smp concurrency stress failed");
     }
+    wave3_step();
+    if (o0_thread_lifecycle_stress() != O0_OK) {
+        panic("thread lifecycle stress failed");
+    }
+    wave3_step();
+    if (o0_cpu_accounting_verify() != O0_OK) {
+        panic("CPU accounting verification failed");
+    }
+    wave3_step();
+    if (o0_cpu_bench_run() != O0_OK) {
+        panic("CPU benchmark failed");
+    }
+    o0_irq_report();
     o0_thread_report_cpu_usage();
     o0_serial_puts("OZERO: wave3 self-test complete\n");
+    /* The desktop compositor was parked until validation finished, so the
+     * benchmark above ran without compositor load. Release it now. */
+    __atomic_store_n(&desktop_go, 1u, __ATOMIC_RELEASE);
 }
 
 static void wave2_demo(void) {
@@ -1613,6 +1658,32 @@ static void desktop_main(void *arg) {
         o0_serial_dec(o0_pmm_free_bytes());
         o0_serial_puts("\n");
     }
+    {
+        uint32_t last_progress = __atomic_load_n(&wave3_progress, __ATOMIC_ACQUIRE);
+        uint64_t last_change = o0_sched_ticks();
+        uint64_t stall_ticks = (uint64_t)o0_sched_hz() * 20ull;
+        while (__atomic_load_n(&desktop_go, __ATOMIC_ACQUIRE) == 0u) {
+            o0_thread_sleep_ns(10000000ull);
+            uint32_t now_progress =
+                __atomic_load_n(&wave3_progress, __ATOMIC_ACQUIRE);
+            uint64_t now = o0_sched_ticks();
+            if (now_progress != last_progress) {
+                last_progress = now_progress;
+                last_change = now;
+                continue;
+            }
+            if (now - last_change < stall_ticks) {
+                continue;
+            }
+            o0_serial_puts("OZERO: PANIC boot validation stalled at phase=");
+            o0_serial_dec(last_progress);
+            o0_serial_putc('\n');
+            o0_thread_dump_all();
+            o0_sched_debug_report();
+            panic("boot validation stalled");
+        }
+    }
+
     uint8_t previous_buttons = 0;
     for (;;) {
         (void)o0_shell_poll_input(&desktop_shell);

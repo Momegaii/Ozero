@@ -75,6 +75,10 @@ struct o0_runqueue {
     struct o0_thread *deferred[O0_DEFERRED_MAX];
     uint32_t deferred_head;
     uint32_t deferred_tail;
+    /* Non-zero while this CPU is between publishing the incoming thread and
+     * actually running on its stack. A second entry means an interrupt
+     * re-entered the scheduler and two threads would share one stack. */
+    uint32_t switch_depth;
 };
 
 static struct o0_thread boot_thread;
@@ -83,6 +87,15 @@ static struct o0_runqueue runqueues[O0_MAX_CPUS];
 
 static uint64_t ticks;
 static uint32_t tick_hz = O0_DEFAULT_HZ;
+
+/* Total context switches on every CPU. Only the benchmark and the status path
+ * read it; it is not used for scheduling decisions. */
+static uint64_t switch_count;
+static uint64_t cpu_switch_count[O0_MAX_CPUS];
+
+/* Benchmark isolation: the balancer is turned off for the measurement window
+ * so a two-thread workload stays on one CPU. */
+static bool balancing_enabled = true;
 
 /* Round-robin cursor used as the tie-break when several CPUs have the same
  * ready-queue depth. Placement is load-aware: the least busy eligible CPU
@@ -251,6 +264,7 @@ void o0_sched_init(void) {
         }
         runqueues[cpu].deferred_head = 0;
         runqueues[cpu].deferred_tail = 0;
+        runqueues[cpu].switch_depth = 0;
         init_idle(cpu == 0u ? &boot_thread : &ap_idle[cpu], cpu);
     }
     runqueues[0].current = &boot_thread;
@@ -293,8 +307,63 @@ uint32_t o0_sched_ready_count_cpu(uint32_t cpu) {
     return count;
 }
 
+/* Threads this CPU has retired but not yet published. Zero means no thread is
+ * waiting for a joiner or the detached reaper. */
+uint32_t o0_sched_deferred_depth(uint32_t cpu) {
+    if (cpu >= O0_MAX_CPUS) {
+        return 0u;
+    }
+    uint32_t head = __atomic_load_n(&runqueues[cpu].deferred_head,
+                                    __ATOMIC_ACQUIRE);
+    uint32_t tail = __atomic_load_n(&runqueues[cpu].deferred_tail,
+                                    __ATOMIC_ACQUIRE);
+    return head - tail;
+}
+
+uint32_t o0_sched_switch_depth(uint32_t cpu) {
+    if (cpu >= O0_MAX_CPUS) {
+        return 0u;
+    }
+    return __atomic_load_n(&runqueues[cpu].switch_depth, __ATOMIC_ACQUIRE);
+}
+
+/* True when every online CPU has finished its switches and published every
+ * retirement. A thread-free CPU still returns true; this checks the scheduler's
+ * own bookkeeping, not the thread table. */
+bool o0_sched_quiescent(void) {
+    for (uint32_t cpu = 0u; cpu < O0_MAX_CPUS; ++cpu) {
+        if (__atomic_load_n(&o0_cpu_local[cpu].online, __ATOMIC_ACQUIRE) == 0) {
+            continue;
+        }
+        if (o0_sched_deferred_depth(cpu) != 0u ||
+            o0_sched_switch_depth(cpu) != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 uint64_t o0_sched_ticks(void) {
     return ticks;
+}
+
+uint64_t o0_sched_switch_count(void) {
+    return __atomic_load_n(&switch_count, __ATOMIC_ACQUIRE);
+}
+
+uint64_t o0_sched_cpu_switch_count(uint32_t cpu) {
+    if (cpu >= O0_MAX_CPUS) {
+        return 0u;
+    }
+    return __atomic_load_n(&cpu_switch_count[cpu], __ATOMIC_ACQUIRE);
+}
+
+void o0_sched_set_balancing(bool enabled) {
+    __atomic_store_n(&balancing_enabled, enabled, __ATOMIC_RELEASE);
+}
+
+bool o0_sched_balancing_enabled(void) {
+    return __atomic_load_n(&balancing_enabled, __ATOMIC_ACQUIRE);
 }
 
 void o0_sched_set_hz(uint32_t hz) {
@@ -387,7 +456,7 @@ static struct o0_thread *pick_next(uint32_t cpu) {
     return best;
 }
 
-static void remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
+static bool remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
     struct o0_runqueue *rq = &runqueues[cpu];
     struct o0_thread *prev = NULL;
     for (struct o0_thread *t = rq->head; t != NULL; t = t->next_ready) {
@@ -404,18 +473,22 @@ static void remove_ready_locked(uint32_t cpu, struct o0_thread *target) {
             if (rq->count > 0) {
                 --rq->count;
             }
-            return;
+            return true;
         }
         prev = t;
     }
+    return false;
 }
 
-static void remove_ready(uint32_t cpu, struct o0_thread *target) {
+/* Returns false when the thread is no longer queued: another CPU has already
+ * claimed it for its own switch, and moving it would let two CPUs run it. */
+static bool remove_ready(uint32_t cpu, struct o0_thread *target) {
     o0_irq_state_t irq = o0_irq_save();
     o0_spin_lock(&runqueues[cpu].lock);
-    remove_ready_locked(cpu, target);
+    bool removed = remove_ready_locked(cpu, target);
     o0_spin_unlock(&runqueues[cpu].lock);
     o0_irq_restore(irq);
+    return removed;
 }
 
 static struct o0_thread *take_next(uint32_t cpu) {
@@ -424,6 +497,9 @@ static struct o0_thread *take_next(uint32_t cpu) {
     struct o0_thread *next = pick_next_locked(cpu);
     if (next != NULL) {
         remove_ready_locked(cpu, next);
+        /* Claim it under the same lock, so a migrate on another CPU sees
+         * RUNNING and takes the IPI path instead of queueing it again. */
+        next->state = O0_THREAD_RUNNING;
         if (runqueues[cpu].head != NULL) {
             runqueues[cpu].min_vruntime = runqueues[cpu].head->vruntime;
             for (struct o0_thread *t = runqueues[cpu].head->next_ready; t != NULL; t = t->next_ready) {
@@ -453,10 +529,48 @@ static void retire(uint32_t cpu, struct o0_thread *thread) {
     struct o0_runqueue *rq = &runqueues[cpu];
     uint32_t head = rq->deferred_head;
     if (head - rq->deferred_tail >= O0_DEFERRED_MAX) {
-        return; /* cannot happen: every push is followed by a publish */
+        /* Every push is followed by a publish on the same CPU, so this means
+         * the publication path was bypassed. Dropping the thread would leave a
+         * joiner waiting forever; stop with the state instead. */
+        __asm__ volatile ("cli" : : : "memory");
+        o0_serial_puts("OZERO: PANIC deferred ring overflow cpu=");
+        o0_serial_dec(cpu);
+        o0_serial_puts(" head=");
+        o0_serial_dec(head);
+        o0_serial_puts(" tail=");
+        o0_serial_dec(rq->deferred_tail);
+        o0_serial_puts(" thread=");
+        o0_serial_dec(thread->id);
+        o0_serial_puts(" state=");
+        o0_serial_dec(thread->state);
+        o0_serial_putc('\n');
+        for (;;) {
+            __asm__ volatile ("hlt" : : : "memory");
+        }
     }
     rq->deferred[head % O0_DEFERRED_MAX] = thread;
     __atomic_store_n(&rq->deferred_head, head + 1u, __ATOMIC_RELEASE);
+}
+
+/* The context switch cannot be re-entered: the CPU would publish a second
+ * thread as current and overwrite the first one's saved stack pointer with a
+ * live frame. Report the state instead of corrupting two threads. */
+static O0_NORETURN void switch_reentry_panic(uint32_t cpu,
+                                             struct o0_thread *prev,
+                                             struct o0_thread *next) {
+    __asm__ volatile ("cli" : : : "memory");
+    o0_serial_puts("OZERO: PANIC context switch re-entered cpu=");
+    o0_serial_dec(cpu);
+    o0_serial_puts(" prev=");
+    o0_serial_hex((uint64_t)(uintptr_t)prev);
+    o0_serial_puts(" next=");
+    o0_serial_hex((uint64_t)(uintptr_t)next);
+    o0_serial_puts(" depth=");
+    o0_serial_dec(runqueues[cpu].switch_depth);
+    o0_serial_putc('\n');
+    for (;;) {
+        __asm__ volatile ("hlt" : : : "memory");
+    }
 }
 
 /* Publish every thread this CPU retired. Called by the thread that is running
@@ -479,11 +593,28 @@ void o0_sched_publish_deferred(void) {
         /* Decide from the state first. The off-CPU mark is the last write to
          * this thread: after it a joiner or the detached reaper may free the
          * slot at any time, so nothing may touch the thread afterwards. */
-        if (__atomic_load_n(&thread->state, __ATOMIC_ACQUIRE) == O0_THREAD_READY) {
+        uint32_t state = __atomic_load_n(&thread->state, __ATOMIC_ACQUIRE);
+        if (state == O0_THREAD_READY) {
             o0_sched_enqueue(thread);
-        } else {
-            __atomic_store_n(&thread->off_cpu, true, __ATOMIC_RELEASE);
+            continue;
         }
+        if (state == O0_THREAD_BLOCKED) {
+            /* Publish "off stack" first, so a waker that runs from here on
+             * queues the thread directly instead of recording a wake. Then
+             * take any wake that was recorded while it was still switching. */
+            uint32_t prev = __atomic_fetch_or(&thread->wake_state,
+                                              O0_WAKE_OFFPUB, __ATOMIC_ACQ_REL);
+            __atomic_store_n(&thread->off_cpu, true, __ATOMIC_RELEASE);
+            if ((prev & O0_WAKE_PENDING) != 0u) {
+                __atomic_fetch_and(&thread->wake_state, ~O0_WAKE_PENDING,
+                                   __ATOMIC_ACQ_REL);
+                thread->state = O0_THREAD_READY;
+                thread->block_reason = O0_BLOCK_NONE;
+                o0_sched_enqueue(thread);
+            }
+            continue;
+        }
+        __atomic_store_n(&thread->off_cpu, true, __ATOMIC_RELEASE);
     }
     o0_irq_restore(irq);
 }
@@ -495,6 +626,18 @@ static void switch_to(struct o0_thread *next) {
     if (next == NULL || next == prev) {
         return;
     }
+
+    /* The whole switch is one critical section. `rq->current` has to name the
+     * incoming thread before the stack changes, so an interrupt delivered in
+     * that window would see a thread that is not running, preempt it, and save
+     * this CPU's live frame into its `rsp` - two threads would then share one
+     * stack. Interrupts stay masked until this thread is resumed; the frame it
+     * resumes in restores the flags it had before it switched away. */
+    o0_irq_state_t irq = o0_irq_save();
+    if (rq->switch_depth != 0u) {
+        switch_reentry_panic(cpu, prev, next);
+    }
+    rq->switch_depth = 1u;
 
     next->state = O0_THREAD_RUNNING;
     next->timeslice = O0_DEFAULT_TIMESLICE;
@@ -511,6 +654,7 @@ static void switch_to(struct o0_thread *next) {
     }
     o0_cpu_local[cpu].current = (uint64_t)(uintptr_t)next;
     __atomic_store_n(&next->off_cpu, false, __ATOMIC_RELEASE);
+    __atomic_fetch_and(&next->wake_state, ~O0_WAKE_OFFPUB, __ATOMIC_ACQ_REL);
 
     if (next->user &&
         !__atomic_exchange_n(&user_seen_on_cpu[cpu], true, __ATOMIC_RELAXED)) {
@@ -519,11 +663,43 @@ static void switch_to(struct o0_thread *next) {
         o0_serial_puts("\n");
     }
 
+    __atomic_add_fetch(&switch_count, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&cpu_switch_count[cpu], 1u, __ATOMIC_RELAXED);
     x86_64_context_switch(&prev->rsp, next->rsp);
 
     /* This CPU resumed us: whatever it retired before the switch has left its
-     * stack and can now be queued or handed to a joiner. */
+     * stack and can now be queued or handed to a joiner. The thread may have
+     * been migrated while it was off-CPU, so the marker to clear belongs to the
+     * CPU running now, not to the one this frame started on. */
+    uint32_t resumed_cpu = cpu_index();
+    if (resumed_cpu >= O0_MAX_CPUS) {
+        resumed_cpu = cpu;
+    }
+    runqueues[resumed_cpu].switch_depth = 0u;
+    o0_irq_restore(irq);
     o0_sched_publish_deferred();
+}
+
+/* A fresh thread never returns from the switch_to() frame that started it, so
+ * it clears the depth marker itself. Interrupts are still masked here; the
+ * trampoline enables them after it publishes. */
+void o0_sched_switch_landed(void) {
+    uint32_t cpu = cpu_index();
+    if (cpu < O0_MAX_CPUS) {
+        runqueues[cpu].switch_depth = 0u;
+    }
+}
+
+/* One iteration of a CPU's idle loop. Shared by the boot processor and the
+ * APs, and exercised directly by the host scheduler test, which is why the
+ * context switch must mask interrupts itself rather than rely on the loop. */
+void o0_sched_idle_step(void) {
+    struct o0_thread *next = take_next(cpu_index());
+    if (next == NULL) {
+        o0_cpu_idle();
+        return;
+    }
+    switch_to(next);
 }
 
 void o0_sched_yield(void) {
@@ -584,27 +760,43 @@ void o0_sched_block(uint32_t reason) {
         o0_irq_restore(irq);
         return;
     }
+    /* A waker may have run between the caller's condition check and here.
+     * Consume that wake instead of sleeping through it. */
+    if ((__atomic_fetch_and(&me->wake_state, ~O0_WAKE_PENDING, __ATOMIC_ACQ_REL) &
+         O0_WAKE_PENDING) != 0u) {
+        o0_irq_restore(irq);
+        return;
+    }
     me->state = O0_THREAD_BLOCKED;
     me->block_reason = reason;
     me->timeslice = O0_DEFAULT_TIMESLICE;
-    /* The blocked thread stays off every run queue until a waker makes it
-     * READY, so there is nothing to retire here. */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    /* A waker that read RUNNING just before the store above records the wake
+     * instead of queueing this thread, so the state cannot have changed. The
+     * check is kept as the fence for that reasoning. */
+    if (__atomic_load_n(&me->state, __ATOMIC_ACQUIRE) != O0_THREAD_BLOCKED) {
+        o0_irq_restore(irq);
+        return;
+    }
 
     struct o0_thread *next = take_next(cpu);
     if (next == NULL) {
         struct o0_thread *idle = idle_for(cpu);
         if (me != idle) {
-            switch_to(idle);
+            next = idle;
+        } else {
+            me->state = O0_THREAD_RUNNING;
+            me->block_reason = O0_BLOCK_NONE;
+            me->off_cpu = false;
             o0_irq_restore(irq);
             return;
         }
-        me->state = O0_THREAD_RUNNING;
-        me->block_reason = O0_BLOCK_NONE;
-        me->off_cpu = false;
-        o0_irq_restore(irq);
-        return;
     }
 
+    /* Retire before switching: the publisher runs after this thread has left
+     * its stack and sets O0_WAKE_OFFPUB, which is what makes it safe for a
+     * waker on another CPU to queue it. */
+    retire(cpu, me);
     switch_to(next);
     o0_irq_restore(irq);
 }
@@ -612,6 +804,7 @@ void o0_sched_block(uint32_t reason) {
 static void load_balance(void) {
     uint32_t online = o0_cpu_local_online_count();
     if (online <= 1) return;
+    if (!__atomic_load_n(&balancing_enabled, __ATOMIC_ACQUIRE)) return;
 
     /* Find busiest and least busy CPUs. */
     uint32_t busiest = 0, least = 0;
@@ -677,10 +870,14 @@ void o0_sched_tick(void) {
          * the thread it was running, so no cross-CPU lock is needed. */
         __atomic_add_fetch(&cur->cpu_ticks, 1u, __ATOMIC_RELAXED);
     }
+    /* Every CPU reaps its own zombies on its own tick. Reaping from the idle
+     * loop alone strands a detached thread that exits on a CPU which then
+     * stays busy, and the BSP cannot free another CPU's stack safely. */
+    o0_thread_reap_detached();
+
     if (cpu == 0u) {
         ++ticks;
         o0_thread_tick(ticks);
-        o0_thread_reap_detached();
 
         /* Periodic load balancing on BSP. */
         if (ticks - last_lb_tick >= LB_INTERVAL_TICKS) {
@@ -742,13 +939,21 @@ o0_status o0_sched_migrate(struct o0_thread *thread, uint32_t target_cpu) {
         return O0_EINVAL;
     }
     if (thread->state == O0_THREAD_READY) {
-        if (old_cpu != target_cpu) {
-            remove_ready(old_cpu, thread);
+        if (old_cpu == target_cpu) {
+            o0_irq_restore(irq);
+            return O0_OK;
+        }
+        if (remove_ready(old_cpu, thread)) {
             thread->cpu = target_cpu;
             thread->vruntime = runqueues[target_cpu].min_vruntime;
             o0_sched_enqueue(thread);
+            o0_irq_restore(irq);
+            return O0_OK;
         }
-    } else if (thread->state == O0_THREAD_RUNNING) {
+        /* Not on the queue any more: the old CPU has claimed it and is about to
+         * run it. It is effectively running, so use the running path. */
+    }
+    if (thread->state == O0_THREAD_RUNNING) {
         thread->cpu = target_cpu;
         if (old_cpu == cpu_index()) {
             o0_irq_restore(irq);
@@ -796,12 +1001,7 @@ void o0_sched_ap_start(uint32_t cpu, uint64_t stack_top) {
 
     for (;;) {
         o0_thread_reap_detached();
-        struct o0_thread *next = take_next(cpu);
-        if (next == NULL) {
-            o0_cpu_idle();
-            continue;
-        }
-        switch_to(next);
+        o0_sched_idle_step();
     }
 }
 
@@ -893,11 +1093,6 @@ O0_NORETURN void o0_sched_start(void) {
     __asm__ volatile ("sti" : : : "memory");
 
     for (;;) {
-        struct o0_thread *next = take_next(0u);
-        if (next == NULL) {
-            o0_cpu_idle();
-            continue;
-        }
-        switch_to(next);
+        o0_sched_idle_step();
     }
 }
