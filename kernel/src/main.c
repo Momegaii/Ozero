@@ -222,8 +222,46 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
     {
         uint64_t rsp;
         __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
-        o0_serial_puts(" rsp=");
+        o0_serial_puts(" handler_rsp=");
         o0_serial_hex(rsp);
+    }
+    /*
+     * The exception frame contains the interrupted RIP/CS/RFLAGS, but not the
+     * interrupted RSP for same-privilege faults. Reconstruct it from the exact
+     * assembly frame size; ring-3 transitions also have old RSP/SS on the CPU
+     * frame. Do not confuse the C handler's RSP with the faulting stack.
+     */
+    uint64_t fault_rsp;
+    /* The CPU saves old RSP/SS on a privilege transition and on an IST stack
+     * switch, even when CS remains ring 0. Vectors 2, 8 and 18 use IST here. */
+    bool cpu_saved_rsp_present = (frame->cs & 3u) == 3u ||
+        frame->vector == 2u || frame->vector == 8u || frame->vector == 18u;
+    if (cpu_saved_rsp_present) {
+        /* The first qword after our fixed frame is the saved old RSP value. */
+        const uint64_t *cpu_saved_rsp =
+            (const uint64_t *)((uintptr_t)frame + sizeof(*frame));
+        fault_rsp = *cpu_saved_rsp;
+    } else {
+        /* Same-CPL, non-IST exceptions do not push RSP/SS. */
+        fault_rsp = (uint64_t)(uintptr_t)frame + sizeof(*frame);
+    }
+    {
+        uint32_t gs_lo, gs_hi;
+        uint16_t tr = 0;
+        __asm__ volatile ("rdmsr" : "=a"(gs_lo), "=d"(gs_hi)
+                          : "c"(0xc0000101u));
+        __asm__ volatile ("str %0" : "=r"(tr));
+        o0_serial_puts("OZERO: fault stack frame=");
+        o0_serial_hex((uint64_t)(uintptr_t)frame);
+        o0_serial_puts(" interrupted_rsp=");
+        o0_serial_hex(fault_rsp);
+        o0_serial_puts(" tss_rsp0=");
+        o0_serial_hex(o0_arch_get_rsp0());
+        o0_serial_puts(" gs_base=");
+        o0_serial_hex(((uint64_t)gs_hi << 32) | gs_lo);
+        o0_serial_puts(" tr=");
+        o0_serial_hex(tr);
+        o0_serial_puts("\n");
     }
     o0_serial_puts(" rflags=");
     o0_serial_hex(frame->rflags);
@@ -238,6 +276,21 @@ void x86_exception_dispatch(struct x86_64_exception_frame *frame) {
             o0_serial_dec(current->id);
             o0_serial_puts(" state=");
             o0_serial_dec(current->state);
+            o0_serial_puts(" thread_cpu=");
+            o0_serial_dec(current->cpu);
+            o0_serial_puts(" kstack_base=");
+            o0_serial_hex(current->kstack_base);
+            o0_serial_puts(" kstack_pages=");
+            o0_serial_dec(current->kstack_pages);
+            o0_serial_puts(" kstack_top=");
+            o0_serial_hex(current->kernel_stack_top);
+            o0_serial_puts(" off_cpu=");
+            o0_serial_dec(current->off_cpu ? 1u : 0u);
+            o0_serial_puts(" fault_rsp_in_thread_stack=");
+            bool stack_match = current->kstack_base != 0u &&
+                fault_rsp >= current->kstack_base &&
+                fault_rsp < current->kernel_stack_top;
+            o0_serial_puts(stack_match ? "yes" : "no");
         }
     }
     o0_serial_puts("\nOZERO: fault code=");
