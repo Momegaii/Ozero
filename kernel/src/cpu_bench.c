@@ -255,7 +255,6 @@ static void bench_ctx(void) {
     }
     o0_thread_sleep_ns(1000000ull);
 
-    uint64_t switches_before = o0_sched_cpu_switch_count(cpu);
     uint64_t start = bench_now();
     uint64_t budget = (bench_tsc_hz / 1000u) * O0_BENCH_BUDGET_MS;
     uint64_t spins = 0u;
@@ -264,11 +263,10 @@ static void bench_ctx(void) {
         ++spins;
     } while (bench_now() - start < budget);
     uint64_t cycles = bench_now() - start;
-    uint64_t switches = o0_sched_cpu_switch_count(cpu) - switches_before;
 
     __atomic_store_n(&bench_partner_stop, 1u, __ATOMIC_RELEASE);
     o0_thread_join(partner, NULL);
-    bench_report("ctx", "switches", switches, cycles);
+    bench_report("ctx", "ops", spins, cycles);
 }
 
 static void bench_noop(void *arg) {
