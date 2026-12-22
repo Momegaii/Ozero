@@ -275,6 +275,52 @@ static void bench_noop(void *arg) {
     (void)arg;
 }
 
+static void bench_thread(void) {
+    uint64_t start = bench_now();
+    uint64_t ops = 0u;
+    uint64_t budget = (bench_tsc_hz / 1000u) * O0_BENCH_BUDGET_MS;
+    do {
+        struct o0_thread_attr attr = {
+            .name = "bench-noop",
+            .entry = bench_noop,
+            .arg = NULL,
+            .stack_size = 0,
+            .priority = 0,
+            .flags = 0,
+        };
+        o0_thread_t *thread = NULL;
+        if (o0_thread_create(o0_process_current(), &attr, &thread) != O0_OK) {
+            break;
+        }
+        if (o0_thread_migrate(thread, o0_cpu_index()) != O0_OK) {
+            o0_thread_join(thread, NULL);
+            o0_serial_puts("OZERO: bench name=thread skipped=affinity\n");
+            return;
+        }
+        o0_thread_join(thread, NULL);
+        ++ops;
+    } while (bench_now() - start < budget);
+    bench_report("thread", "ops", ops, bench_now() - start);
+}
+
+static void bench_ipi(void) {
+    if (o0_smp_online_count() <= 1u) {
+        o0_serial_puts("OZERO: bench name=ipi skipped=online1\n");
+        return;
+    }
+    uint64_t addr = (uint64_t)(uintptr_t)&bench_sink;
+    uint64_t start = bench_now();
+    uint64_t ops = 0u;
+    uint64_t budget = (bench_tsc_hz / 1000u) * O0_BENCH_BUDGET_MS;
+    do {
+        if (o0_tlb_shootdown(addr) != O0_OK) {
+            break;
+        }
+        ++ops;
+    } while (bench_now() - start < budget);
+    bench_report("ipi", "ops", ops, bench_now() - start);
+}
+
 static volatile uint64_t bench_thread_start_tsc_end;
 
 static void bench_thread_start_target(void *arg) {
