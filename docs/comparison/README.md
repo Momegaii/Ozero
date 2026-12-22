@@ -20,7 +20,7 @@ other with the limits of the method stated.
 | `pmm` | ops | allocate one page, touch it, free it |
 | `mutex` | ops | uncontended lock/unlock pair |
 | `yield` | ops | scheduler yield with no other runnable thread |
-| `ctx` | switches | two threads ping-ponging on one CPU, switches per second |
+| `ctx` | ops | two threads yielding against each other on one CPU; caller yield calls per second |
 | `thread` | ops | create and join one thread |
 | `ipi` | ops | inter-processor round trip (Ozero), membarrier on Linux |
 | `thread_start` | ns | time from thread-create API entry to the new thread's first instruction |
