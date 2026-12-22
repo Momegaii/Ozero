@@ -290,11 +290,9 @@ static void bench_thread(void) {
         if (o0_thread_create(o0_process_current(), &attr, &thread) != O0_OK) {
             break;
         }
-        if (o0_thread_migrate(thread, o0_cpu_index()) != O0_OK) {
-            o0_thread_join(thread, NULL);
-            o0_serial_puts("OZERO: bench name=thread skipped=affinity\n");
-            return;
-        }
+        /* Kernel benchmark threads are placed on BSP CPU 0, where this
+         * benchmark runs. Do not migrate after creation: a fast child may
+         * already have exited before the migration request arrives. */
         o0_thread_join(thread, NULL);
         ++ops;
     } while (bench_now() - start < budget);
