@@ -116,8 +116,9 @@ def parse_logs(args) -> int:
     for path in args.parse:
         with open(path, "r", errors="replace") as handle:
             text = handle.read()
-        if COMPLETE in text:
-            completed += 1
+        if COMPLETE not in text:
+            continue
+        completed += 1
         for line in text.splitlines():
             match = BENCH_RE.search(line)
             if match:
@@ -207,8 +208,9 @@ def main() -> int:
         skipped.update(run_skipped)
         if result["clock"]:
             clock = result["clock"]
-        for name, sample in result["samples"].items():
-            collected.setdefault(name, []).append(sample)
+        if complete:
+            for name, sample in result["samples"].items():
+                collected.setdefault(name, []).append(sample)
         print(f"run {index + 1}/{args.runs}: "
               f"{'complete' if complete else 'INCOMPLETE'} "
               f"workloads={len(result['samples'])}", flush=True)
