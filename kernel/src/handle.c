@@ -65,7 +65,8 @@ O0_NODISCARD o0_status o0_handle_table_create(struct o0_budget *budget,
     table->active_count = 0;
     table->reserved = 0;
     table->budget = budget;
-    o0_spin_init(&table->lock);
+    /* Endpoint queue critical sections may install/take handles while held. */
+    o0_spin_init_ordered(&table->lock, O0_LOCK_ORDER_DEFAULT + 1u);
     *out = table;
     return O0_OK;
 }
