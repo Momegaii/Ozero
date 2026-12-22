@@ -222,7 +222,7 @@ jobs:
   # branch, which any clone can fetch. It runs unconditionally: a failing cell's
   # log is exactly the evidence needed to diagnose it.
   publish-evidence:
-    needs: [kernel-and-boot, lock-order-boot, host-sanitizers, storage-boot]
+    needs: [kernel-and-boot, lock-order-boot, host-sanitizers, storage-boot, scheduler-repro]
     if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -317,3 +317,55 @@ jobs:
           done
           echo "error: could not publish diagnostics to ci-evidence" >&2
           exit 1
+
+  # Repeated P0.1 campaign: historical lock-order path plus Haswell UEFI SMP4.
+  # Every attempt keeps its own serial and QEMU diagnostic logs; no passing run
+  # is allowed to hide a fault or timeout from another attempt.
+  scheduler-repro:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install build and emulator dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential binutils curl xorriso qemu-system-x86 ovmf
+      - name: Compile developer tooling
+        run: python -m compileall -q tools
+      - name: Check host readiness
+        run: make doctor
+      - name: Build lock-order-enabled kernel
+        run: make LOCK_ORDER=1 iso
+      - name: Repeat lock-order BIOS SMP2 campaign (10 boots)
+        env:
+          QEMU_FIRMWARE: bios
+          QEMU_LOCK_ORDER: "1"
+          STRESS_CPUS: qemu64
+          STRESS_SMPS: "2"
+          STRESS_TIMEOUT: "45"
+          STRESS_OUT: build/stress-lock-order
+        run: bash tools/scheduler-stress.sh 10
+      - name: Build standard kernel
+        run: make clean && make iso
+      - name: Repeat Haswell UEFI SMP4 campaign (10 boots)
+        env:
+          QEMU_FIRMWARE: uefi
+          STRESS_CPUS: Haswell-v1
+          STRESS_SMPS: "4"
+          STRESS_TIMEOUT: "45"
+          STRESS_OUT: build/stress-haswell-uefi
+        run: bash tools/scheduler-stress.sh 10
+      - name: Upload repeated scheduler evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ozero-qemu-p0-scheduler-repro
+          path: |
+            build/stress-lock-order/
+            build/stress-haswell-uefi/
+          if-no-files-found: warn
+          retention-days: 14
