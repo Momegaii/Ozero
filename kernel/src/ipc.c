@@ -88,11 +88,14 @@ static int64_t ipc_send_core(struct o0_process *proc,
     }
 
     o0_irq_state_t irq = o0_irq_save();
+    o0_spin_lock(&endpoint->lock);
     if (endpoint_gone(endpoint)) {
+        o0_spin_unlock(&endpoint->lock);
         o0_irq_restore(irq);
         return O0_UE_PEER;
     }
     if (endpoint->count >= O0_IPC_QUEUE_DEPTH) {
+        o0_spin_unlock(&endpoint->lock);
         o0_irq_restore(irq);
         return O0_UE_AGAIN;
     }
@@ -122,6 +125,7 @@ static int64_t ipc_send_core(struct o0_process *proc,
             message->xfer_count = 0;
             message->sender = NULL;
             message->len = 0;
+            o0_spin_unlock(&endpoint->lock);
             o0_irq_restore(irq);
             return o0_uapi_error_from_status(st);
         }
@@ -135,11 +139,11 @@ static int64_t ipc_send_core(struct o0_process *proc,
     ++endpoint->count;
 
     struct o0_thread *receiver = receiver_pop(endpoint);
+    self->wake_status = 0;
+    o0_spin_unlock(&endpoint->lock);
     if (receiver != NULL) {
         o0_thread_wake_result(receiver, 0);
     }
-
-    self->wake_status = 0;
     o0_sched_block(O0_BLOCK_IPC);
     o0_irq_restore(irq);
 
@@ -213,29 +217,35 @@ static int64_t ipc_recv_core(struct o0_process *proc,
 
     for (;;) {
         o0_irq_state_t irq = o0_irq_save();
+        o0_spin_lock(&endpoint->lock);
         receiver_remove(endpoint, self);
 
         if (endpoint->count == 0 && endpoint_gone(endpoint)) {
+            o0_spin_unlock(&endpoint->lock);
             o0_irq_restore(irq);
             return O0_UE_PEER;
         }
         if (endpoint->count != 0) {
             struct o0_ipc_message *message = &endpoint->messages[endpoint->head];
             if (message->len > maxlen) {
+                o0_spin_unlock(&endpoint->lock);
                 o0_irq_restore(irq);
                 return O0_UE_RANGE;
             }
             if (message->xfer_count > max_handles) {
+                o0_spin_unlock(&endpoint->lock);
                 o0_irq_restore(irq);
                 return O0_UE_NOMEM;
             }
             if (o0_handle_free_slots(proc->handles) < message->xfer_count) {
+                o0_spin_unlock(&endpoint->lock);
                 o0_irq_restore(irq);
                 return O0_UE_NOMEM;
             }
             if (message->len != 0) {
                 st = o0_copy_to_user(user_buf, message->data, message->len);
                 if (st != O0_OK) {
+                    o0_spin_unlock(&endpoint->lock);
                     o0_irq_restore(irq);
                     return o0_uapi_error_from_status(st);
                 }
@@ -251,6 +261,7 @@ static int64_t ipc_recv_core(struct o0_process *proc,
                         o0_status closed = o0_handle_close(proc->handles, installed[j]);
                         (void)closed;
                     }
+                    o0_spin_unlock(&endpoint->lock);
                     o0_irq_restore(irq);
                     return o0_uapi_error_from_status(st);
                 }
@@ -265,6 +276,7 @@ static int64_t ipc_recv_core(struct o0_process *proc,
                         o0_status closed = o0_handle_close(proc->handles, installed[i]);
                         (void)closed;
                     }
+                    o0_spin_unlock(&endpoint->lock);
                     o0_irq_restore(irq);
                     return o0_uapi_error_from_status(st);
                 }
@@ -280,6 +292,7 @@ static int64_t ipc_recv_core(struct o0_process *proc,
                     o0_status closed = o0_handle_close(proc->handles, installed[i]);
                         (void)closed;
                 }
+                o0_spin_unlock(&endpoint->lock);
                 o0_irq_restore(irq);
                 return o0_uapi_error_from_status(st);
             }
@@ -291,6 +304,7 @@ static int64_t ipc_recv_core(struct o0_process *proc,
             message->xfer_count = 0;
             endpoint->head = (endpoint->head + 1u) % O0_IPC_QUEUE_DEPTH;
             --endpoint->count;
+            o0_spin_unlock(&endpoint->lock);
             if (sender != NULL) {
                 o0_thread_wake_result(sender, 0);
             }
@@ -299,11 +313,13 @@ static int64_t ipc_recv_core(struct o0_process *proc,
         }
 
         if (endpoint->receiver_count >= O0_IPC_MAX_RECEIVERS) {
+            o0_spin_unlock(&endpoint->lock);
             o0_irq_restore(irq);
             return O0_UE_AGAIN;
         }
         endpoint->receivers[endpoint->receiver_count++] = self;
         self->wake_status = 0;
+        o0_spin_unlock(&endpoint->lock);
         o0_sched_block(O0_BLOCK_IPC);
         o0_irq_restore(irq);
 
