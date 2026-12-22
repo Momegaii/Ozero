@@ -64,7 +64,11 @@ def main(argv: list[str]) -> int:
             rate = entry["median"]
             if not unit:
                 unit = entry["unit"]
-            ratio = f"{rate / base_rate:.2f}x" if base_rate else "-"
+            if base_rate:
+                factor = (base_rate / rate if unit == "ns" else rate / base_rate)
+                ratio = f"{factor:.2f}x"
+            else:
+                ratio = "-"
             row += f" {rate:>14} {ratio:>8}"
         print(row)
     return 0
