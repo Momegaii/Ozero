@@ -28,6 +28,10 @@ jobs:
           sudo apt-get install --yes build-essential binutils curl xorriso
       - name: Compile developer tooling
         run: python -m compileall -q tools
+      - name: Compile Linux benchmark payload
+        run: |
+          mkdir -p build
+          cc -O2 -Wall -Wextra -Werror -pthread -o build/host-bench tools/bench/host-bench.c
       - name: Check host readiness
         run: make doctor
       - name: Run host tests under ASan/UBSan
