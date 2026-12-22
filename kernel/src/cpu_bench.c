@@ -50,7 +50,6 @@ static uint8_t bench_src[O0_BENCH_MEM_BYTES] __attribute__((aligned(64)));
 static uint8_t bench_dst[O0_BENCH_MEM_BYTES] __attribute__((aligned(64)));
 
 static volatile uint32_t bench_partner_stop;
-static volatile uint64_t bench_partner_yields;
 
 static uint64_t bench_now(void) {
     return o0_rdtsc();
@@ -224,13 +223,11 @@ static void bench_partner(void *arg) {
     (void)arg;
     while (__atomic_load_n(&bench_partner_stop, __ATOMIC_ACQUIRE) == 0u) {
         o0_thread_yield();
-        __atomic_add_fetch(&bench_partner_yields, 1u, __ATOMIC_RELAXED);
     }
 }
 
 static void bench_ctx(void) {
     __atomic_store_n(&bench_partner_stop, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&bench_partner_yields, 0u, __ATOMIC_RELEASE);
     struct o0_thread_attr attr = {
         .name = "bench-partner",
         .entry = bench_partner,
