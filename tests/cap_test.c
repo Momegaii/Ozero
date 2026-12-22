@@ -131,6 +131,11 @@ void o0_spin_init(o0_spinlock_t *lock) {
     }
 }
 
+void o0_spin_init_ordered(o0_spinlock_t *lock, uint32_t order) {
+    o0_spin_init(lock);
+    if (lock != NULL) lock->order = order;
+}
+
 void o0_spin_lock(o0_spinlock_t *lock) {
     (void)lock;
 }
