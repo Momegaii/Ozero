@@ -10,7 +10,8 @@
 #   bash tools/scheduler-stress.sh [runs-per-cell]
 # Environment:
 #   QEMU, ISO, QEMU_FIRMWARE (bios|uefi), STRESS_TIMEOUT (seconds),
-#   STRESS_CPUS (space separated CPU models), STRESS_SMPS (space separated).
+#   STRESS_CPUS (space separated CPU models), STRESS_SMPS (space separated),
+#   QEMU_LOCK_ORDER=1 when the ISO was built with LOCK_ORDER=1.
 set -uo pipefail
 
 QEMU="${QEMU:-qemu-system-x86_64}"
