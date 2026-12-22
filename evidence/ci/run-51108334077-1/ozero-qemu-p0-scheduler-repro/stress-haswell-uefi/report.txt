@@ -1,0 +1,16 @@
+PASS   uefi-Haswell-v1-smp4-run1 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run1.log)
+PASS   uefi-Haswell-v1-smp4-run2 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run2.log)
+PASS   uefi-Haswell-v1-smp4-run3 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run3.log)
+PASS   uefi-Haswell-v1-smp4-run4 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run4.log)
+PASS   uefi-Haswell-v1-smp4-run5 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run5.log)
+PASS   uefi-Haswell-v1-smp4-run6 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run6.log)
+PASS   uefi-Haswell-v1-smp4-run7 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run7.log)
+PASS   uefi-Haswell-v1-smp4-run8 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run8.log)
+PASS   uefi-Haswell-v1-smp4-run9 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run9.log)
+PASS   uefi-Haswell-v1-smp4-run10 (log build/stress-haswell-uefi/uefi-Haswell-v1-smp4-run10.log)
+
+campaign summary: firmware=uefi lock_order=0 runs=10 pass=10 fault=0 timeout=0 missing_marker=0
+cpu models: Haswell-v1
+smp counts: 4
+commit: 94d15b59332130fa8cac3fae9ca2db5df2551d2e
+qemu: QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)
