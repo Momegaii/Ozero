@@ -249,6 +249,7 @@ static void bench_thread_start(void) {
 }
 
 int main(void) {
+    printf("bench start\n");
     printf("bench clock tsc_hz=1000000000 invariant=yes source=clock_gettime\n");
     bench_alu();
     bench_mul();
