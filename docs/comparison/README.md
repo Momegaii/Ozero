@@ -23,9 +23,9 @@ other with the limits of the method stated.
 | `ctx` | switches | two threads ping-ponging on one CPU, switches per second |
 | `thread` | ops | create and join one thread |
 | `ipi` | ops | inter-processor round trip (Ozero), membarrier on Linux |
-| `wakeup` | ns | latency from "another CPU is asked to run a thread" to "it runs" |
+| `thread_start` | ns | time from thread-create API entry to the new thread's first instruction |
 
-Every workload except `wakeup` runs for a fixed 20 ms wall-clock budget and
+Every throughput workload runs for a fixed 20 ms wall-clock budget and
 reports `ops_per_sec`. The budget makes the numbers independent of the host
 speed, which is what allows a slow TCG guest and a fast native host to be
 compared on the same scale.
@@ -90,7 +90,8 @@ The same workload set has to be rebuilt for Win32. The requirements are:
 - `QueryPerformanceCounter`/`QueryPerformanceFrequency` for the clock, and the
   same 20 ms budget per workload;
 - `VirtualAlloc`/`VirtualFree` for `pmm`, `CreateThread`/`WaitForSingleObject`
-  for `thread`, `SwitchToThread` for `yield`, a critical section for `mutex`,
+  for `thread`, `CreateThread` entry timestamp for `thread_start`, `SwitchToThread`
+  for `yield`, a critical section for `mutex`,
   `Sleep(0)` ping-pong for `ctx`, and `FlushProcessWriteBuffers` for `ipi`;
 - the same `bench name=...` line format, written to a redirected stdout.
 
@@ -124,8 +125,7 @@ as `-`, never silently dropped.
 4. Report the median of at least five runs and the min/max spread. A single
    run is a sample, not a result.
 5. State what is *not* comparable: a userspace program on Linux or Windows is
-   not the same code as the Ozero kernel benchmark, and `pmm`, `mutex`, `ctx`,
-   `ipi` and `wakeup` measure different implementations of a similar idea.
+   not the same code as the Ozero kernel benchmark, and `pmm`, `mutex`, `ctx` and `ipi` measure different implementations of a similar idea.
    The honest reading is order of magnitude, not a scoreboard.
 
 ## What the numbers are used for
@@ -134,7 +134,7 @@ as `-`, never silently dropped.
   commit N with commit N+1.
 - A sanity check on Ozero's scheduler and context-switch cost against mature
   kernels on identical virtual hardware.
-- A way to see where Ozero is structurally slow (for example the idle-CPU
-  wakeup latency reported by `wakeup`) instead of guessing.
+- A way to see where Ozero is structurally slow (for example thread creation-to-first-instruction latency reported by
+  `thread_start`) instead of guessing.
 
 It is not a marketing comparison and it does not settle "which OS is faster".
