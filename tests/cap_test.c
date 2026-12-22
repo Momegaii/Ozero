@@ -131,6 +131,11 @@ void o0_spin_init(o0_spinlock_t *lock) {
     }
 }
 
+void o0_spin_init_ordered(o0_spinlock_t *lock, uint32_t order) {
+    o0_spin_init(lock);
+    if (lock != NULL) lock->order = order;
+}
+
 void o0_spin_lock(o0_spinlock_t *lock) {
     (void)lock;
 }
@@ -226,6 +231,7 @@ static int test_handles(void) {
     CHECK(o0_budget_split(root, 1u << 20, &budget) == O0_OK);
     struct o0_handle_table *table = NULL;
     CHECK(o0_handle_table_create(budget, &table) == O0_OK);
+    CHECK(table->lock.order == O0_LOCK_ORDER_DEFAULT + 1u);
     CHECK(o0_handle_free_slots(table) == O0_HANDLE_MAX);
 
     struct o0_memory *memory = NULL;
@@ -293,6 +299,7 @@ static int test_handles(void) {
 
     struct o0_endpoint *endpoint = NULL;
     CHECK(o0_endpoint_create(budget, false, &endpoint) == O0_OK);
+    CHECK(endpoint->lock.order == O0_LOCK_ORDER_DEFAULT);
     uint64_t endpoint_handle = 0;
     CHECK(o0_handle_install(table, &endpoint->obj, O0_RIGHT_ENDPOINT_DEFAULT,
                             &endpoint_handle) == O0_OK);

@@ -64,7 +64,9 @@ def main(argv: list[str]) -> int:
             rate = entry["median"]
             if not unit:
                 unit = entry["unit"]
-            if base_rate:
+            if entry["unit"] != unit:
+                ratio = "unit-mismatch"
+            elif base_rate and rate:
                 factor = (base_rate / rate if unit == "ns" else rate / base_rate)
                 ratio = f"{factor:.2f}x"
             else:

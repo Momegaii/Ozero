@@ -49,7 +49,7 @@ def run_once(args) -> tuple[dict, list[str], bool]:
                                       delete=False)
     log.close()
     cmd = [
-        args.qemu, "-machine", "q35", "-cpu", args.cpu, "-smp", str(args.smp),
+        args.qemu, "-machine", "q35", "-accel", "tcg", "-cpu", args.cpu, "-smp", str(args.smp),
         "-m", args.memory, "-cdrom", args.iso, "-boot", "d", "-display", "none",
         "-serial", f"file:{log.name}", "-monitor", "none", "-no-reboot",
         "-no-shutdown",
@@ -113,29 +113,34 @@ def parse_logs(args) -> int:
     skipped: set[str] = set()
     clock: dict = {}
     completed = 0
+    requested = 0
     for path in args.parse:
         with open(path, "r", errors="replace") as handle:
             text = handle.read()
-        if COMPLETE in text:
-            completed += 1
-        for line in text.splitlines():
-            match = BENCH_RE.search(line)
-            if match:
-                collected.setdefault(match.group("name"), []).append({
-                    "unit": match.group("unit"),
-                    "ops": int(match.group("ops")),
-                    "ns": int(match.group("ns")),
-                    "ops_per_sec": int(match.group("rate")),
-                })
-                continue
-            match = SKIP_RE.search(line)
-            if match:
-                skipped.add(f"{match.group('name')}:{match.group('reason')}")
-                continue
-            match = CLOCK_RE.search(line)
-            if match:
-                clock = {"tsc_hz": int(match.group("hz")),
-                         "invariant": match.group("inv") == "yes"}
+        # A host log may contain several concatenated runs. Count each start,
+        # but only parse complete blocks; ignore a trailing partial run.
+        requested += text.count("bench start")
+        complete_blocks = text.split(COMPLETE)[:-1]
+        completed += len(complete_blocks)
+        for block in complete_blocks:
+            for line in block.splitlines():
+                match = BENCH_RE.search(line)
+                if match:
+                    collected.setdefault(match.group("name"), []).append({
+                        "unit": match.group("unit"),
+                        "ops": int(match.group("ops")),
+                        "ns": int(match.group("ns")),
+                        "ops_per_sec": int(match.group("rate")),
+                    })
+                    continue
+                match = SKIP_RE.search(line)
+                if match:
+                    skipped.add(f"{match.group('name')}:{match.group('reason')}")
+                    continue
+                match = CLOCK_RE.search(line)
+                if match:
+                    clock = {"tsc_hz": int(match.group("hz")),
+                             "invariant": match.group("inv") == "yes"}
     workloads = {}
     for name, samples in sorted(collected.items()):
         unit = samples[0]["unit"]
@@ -155,7 +160,7 @@ def parse_logs(args) -> int:
     payload = {
         "meta": {
             "target": args.target,
-            "runs_requested": len(args.parse),
+            "runs_requested": requested if requested else completed,
             "runs_completed": completed,
             "clock": clock,
             "skipped": sorted(skipped),
@@ -167,7 +172,8 @@ def parse_logs(args) -> int:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
     print(f"wrote {args.out}")
-    return 0 if completed == len(args.parse) else 1
+    expected = requested if requested else completed
+    return 0 if completed == expected else 1
 
 
 def main() -> int:
@@ -207,8 +213,9 @@ def main() -> int:
         skipped.update(run_skipped)
         if result["clock"]:
             clock = result["clock"]
-        for name, sample in result["samples"].items():
-            collected.setdefault(name, []).append(sample)
+        if complete:
+            for name, sample in result["samples"].items():
+                collected.setdefault(name, []).append(sample)
         print(f"run {index + 1}/{args.runs}: "
               f"{'complete' if complete else 'INCOMPLETE'} "
               f"workloads={len(result['samples'])}", flush=True)

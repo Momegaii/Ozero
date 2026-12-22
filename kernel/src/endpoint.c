@@ -7,48 +7,72 @@
 #include "ozero/budget.h"
 #include "ozero/endpoint.h"
 #include "ozero/object.h"
+#include "ozero/irq.h"
 #include "ozero/status.h"
 #include "ozero/types.h"
 
 #include "thread_internal.h"
 
-static void message_release(struct o0_ipc_message *message) {
-    for (uint32_t i = 0; i < message->xfer_count; ++i) {
-        o0_object_unref(message->xfers[i].object);
-        message->xfers[i].object = NULL;
-        message->xfers[i].rights = 0;
-    }
-    message->xfer_count = 0;
-    message->len = 0;
-    message->sender = NULL;
-}
+static void endpoint_fail_waiters(struct o0_endpoint *endpoint, bool closed) {
+    struct o0_thread *receivers[O0_IPC_MAX_RECEIVERS];
+    struct o0_thread *senders[O0_IPC_QUEUE_DEPTH];
+    struct o0_object *release[O0_IPC_QUEUE_DEPTH * O0_IPC_MAX_HANDLES];
+    uint32_t receiver_count = 0;
+    uint32_t sender_count = 0;
+    uint32_t release_count = 0;
 
-static void endpoint_fail_waiters(struct o0_endpoint *endpoint) {
+    o0_irq_state_t irq = o0_irq_save();
+    o0_spin_lock(&endpoint->lock);
+    if (closed) {
+        endpoint->closed = true;
+    } else {
+        endpoint->peer_dead = true;
+    }
     for (uint32_t i = 0; i < endpoint->receiver_count; ++i) {
-        struct o0_thread *receiver = endpoint->receivers[i];
-        endpoint->receivers[i] = NULL;
-        if (receiver != NULL) {
-            o0_thread_wake_result(receiver, O0_EPEER);
+        if (endpoint->receivers[i] != NULL) {
+            receivers[receiver_count++] = endpoint->receivers[i];
         }
+        endpoint->receivers[i] = NULL;
     }
     endpoint->receiver_count = 0;
+
     for (uint32_t i = 0; i < O0_IPC_QUEUE_DEPTH; ++i) {
         struct o0_ipc_message *message = &endpoint->messages[i];
-        struct o0_thread *sender = message->sender;
-        if (sender != NULL) {
-            message_release(message);
-            o0_thread_wake_result(sender, O0_EPEER);
+        if (message->sender != NULL) {
+            senders[sender_count++] = message->sender;
         }
+        for (uint32_t j = 0; j < message->xfer_count; ++j) {
+            if (message->xfers[j].object != NULL) {
+                release[release_count++] = message->xfers[j].object;
+            }
+            message->xfers[j].object = NULL;
+            message->xfers[j].rights = 0;
+        }
+        message->xfer_count = 0;
+        message->len = 0;
+        message->sender = NULL;
     }
     endpoint->head = 0;
     endpoint->tail = 0;
     endpoint->count = 0;
+    o0_spin_unlock(&endpoint->lock);
+    o0_irq_restore(irq);
+
+    /* Drop object references and wake peers only after releasing the endpoint
+     * lock; destructors and scheduler paths take their own locks. */
+    for (uint32_t i = 0; i < release_count; ++i) {
+        o0_object_unref(release[i]);
+    }
+    for (uint32_t i = 0; i < receiver_count; ++i) {
+        o0_thread_wake_result(receivers[i], O0_EPEER);
+    }
+    for (uint32_t i = 0; i < sender_count; ++i) {
+        o0_thread_wake_result(senders[i], O0_EPEER);
+    }
 }
 
 static void endpoint_destroy(struct o0_object *object) {
-    struct o0_endpoint *endpoint = (struct o0_endpoint *)object;
-    endpoint->closed = true;
-    endpoint_fail_waiters(endpoint);
+    endpoint_fail_waiters((struct o0_endpoint *)object, true);
 }
 
 O0_NODISCARD o0_status o0_endpoint_create(struct o0_budget *budget, bool reply_only,
@@ -85,6 +109,7 @@ O0_NODISCARD o0_status o0_endpoint_create(struct o0_budget *budget, bool reply_o
     endpoint->peer_dead = false;
     endpoint->reply_only = reply_only;
     endpoint->reserved = 0;
+    o0_spin_init_ordered(&endpoint->lock, O0_LOCK_ORDER_DEFAULT);
     *out = endpoint;
     return O0_OK;
 }
@@ -93,6 +118,5 @@ void o0_endpoint_holder_gone(struct o0_endpoint *endpoint) {
     if (endpoint == NULL) {
         return;
     }
-    endpoint->peer_dead = true;
-    endpoint_fail_waiters(endpoint);
+    endpoint_fail_waiters(endpoint, false);
 }

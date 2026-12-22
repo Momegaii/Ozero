@@ -224,45 +224,32 @@ static void bench_ipi(void) {
 #endif
 }
 
-static pthread_mutex_t wake_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t wake_cond = PTHREAD_COND_INITIALIZER;
-static int wake_ready;
-static uint64_t wake_start_ns;
-static uint64_t wake_latency_ns;
+static uint64_t thread_start_ns;
 
-static void *wake_main(void *arg) {
+static void *thread_start_main(void *arg) {
     (void)arg;
-    pthread_mutex_lock(&wake_mutex);
-    while (!wake_ready) {
-        pthread_cond_wait(&wake_cond, &wake_mutex);
-    }
-    wake_latency_ns = now_ns() - wake_start_ns;
-    pthread_mutex_unlock(&wake_mutex);
+    thread_start_ns = now_ns();
     return NULL;
 }
 
-static void bench_wakeup(void) {
+/* Match Ozero: time from entering the thread-create API to the first
+ * instruction in the new thread, not condition-variable wake latency. */
+static void bench_thread_start(void) {
     pthread_t thread;
-    wake_ready = 0;
-    if (pthread_create(&thread, NULL, wake_main, NULL) != 0) {
-        printf("bench name=wakeup skipped=no_thread\n");
+    uint64_t start = now_ns();
+    if (pthread_create(&thread, NULL, thread_start_main, NULL) != 0) {
+        printf("bench name=thread_start skipped=no_thread\n");
         return;
     }
-    usleep(2000);
-    wake_start_ns = now_ns();
-    pthread_mutex_lock(&wake_mutex);
-    wake_ready = 1;
-    pthread_cond_signal(&wake_cond);
-    pthread_mutex_unlock(&wake_mutex);
     pthread_join(thread, NULL);
-    printf("bench name=wakeup unit=ns ops=1 ns=%llu ops_per_sec=%llu\n",
-           (unsigned long long)wake_latency_ns,
-           (unsigned long long)(wake_latency_ns == 0
-                                    ? 0
-                                    : 1000000000ull / wake_latency_ns));
+    uint64_t latency = thread_start_ns - start;
+    printf("bench name=thread_start unit=ns ops=1 ns=%llu ops_per_sec=%llu\n",
+           (unsigned long long)latency,
+           (unsigned long long)(latency == 0 ? 0 : 1000000000ull / latency));
 }
 
 int main(void) {
+    printf("bench start\n");
     printf("bench clock tsc_hz=1000000000 invariant=yes source=clock_gettime\n");
     bench_alu();
     bench_mul();
@@ -274,7 +261,7 @@ int main(void) {
     bench_ctx();
     bench_thread();
     bench_ipi();
-    bench_wakeup();
-    printf("bench complete workloads=10\n");
+    bench_thread_start();
+    printf("bench complete workloads=11\n");
     return 0;
 }

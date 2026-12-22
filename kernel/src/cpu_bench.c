@@ -50,7 +50,6 @@ static uint8_t bench_src[O0_BENCH_MEM_BYTES] __attribute__((aligned(64)));
 static uint8_t bench_dst[O0_BENCH_MEM_BYTES] __attribute__((aligned(64)));
 
 static volatile uint32_t bench_partner_stop;
-static volatile uint64_t bench_partner_yields;
 
 static uint64_t bench_now(void) {
     return o0_rdtsc();
@@ -224,13 +223,11 @@ static void bench_partner(void *arg) {
     (void)arg;
     while (__atomic_load_n(&bench_partner_stop, __ATOMIC_ACQUIRE) == 0u) {
         o0_thread_yield();
-        __atomic_add_fetch(&bench_partner_yields, 1u, __ATOMIC_RELAXED);
     }
 }
 
 static void bench_ctx(void) {
     __atomic_store_n(&bench_partner_stop, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&bench_partner_yields, 0u, __ATOMIC_RELEASE);
     struct o0_thread_attr attr = {
         .name = "bench-partner",
         .entry = bench_partner,
@@ -248,11 +245,13 @@ static void bench_ctx(void) {
      * no-op: a lone thread's yield finds nothing to switch to. */
     uint32_t cpu = o0_cpu_index();
     if (o0_thread_migrate(partner, cpu) != O0_OK) {
-        o0_serial_puts("OZERO: bench name=ctx note=partner_on_other_cpu\n");
+        __atomic_store_n(&bench_partner_stop, 1u, __ATOMIC_RELEASE);
+        o0_thread_join(partner, NULL);
+        o0_serial_puts("OZERO: bench name=ctx skipped=affinity\n");
+        return;
     }
     o0_thread_sleep_ns(1000000ull);
 
-    uint64_t switches_before = o0_sched_cpu_switch_count(cpu);
     uint64_t start = bench_now();
     uint64_t budget = (bench_tsc_hz / 1000u) * O0_BENCH_BUDGET_MS;
     uint64_t spins = 0u;
@@ -261,23 +260,14 @@ static void bench_ctx(void) {
         ++spins;
     } while (bench_now() - start < budget);
     uint64_t cycles = bench_now() - start;
-    uint64_t switches = o0_sched_cpu_switch_count(cpu) - switches_before;
 
     __atomic_store_n(&bench_partner_stop, 1u, __ATOMIC_RELEASE);
     o0_thread_join(partner, NULL);
-    bench_report("ctx", "switches", switches, cycles);
+    bench_report("ctx", "ops", spins, cycles);
 }
 
 static void bench_noop(void *arg) {
     (void)arg;
-}
-
-static volatile uint64_t bench_wake_tsc_start;
-static volatile uint64_t bench_wake_tsc_end;
-
-static void bench_wake_target(void *arg) {
-    (void)arg;
-    __atomic_store_n(&bench_wake_tsc_end, bench_now(), __ATOMIC_RELEASE);
 }
 
 static void bench_thread(void) {
@@ -297,12 +287,9 @@ static void bench_thread(void) {
         if (o0_thread_create(o0_process_current(), &attr, &thread) != O0_OK) {
             break;
         }
-        /* Keep the new thread on this CPU: a cross-CPU wake would be measured
-         * as tick latency, which the wakeup workload reports separately. */
-        if (o0_thread_migrate(thread, o0_cpu_index()) != O0_OK) {
-            o0_thread_join(thread, NULL);
-            break;
-        }
+        /* Kernel benchmark threads are placed on BSP CPU 0, where this
+         * benchmark runs. Do not migrate after creation: a fast child may
+         * already have exited before the migration request arrives. */
         o0_thread_join(thread, NULL);
         ++ops;
     } while (bench_now() - start < budget);
@@ -327,38 +314,40 @@ static void bench_ipi(void) {
     bench_report("ipi", "ops", ops, bench_now() - start);
 }
 
-/* Time from "another CPU is asked to run a thread" to "the thread runs". The
- * idle CPU halts between ticks, so this is bounded by the tick period unless a
- * wake IPI is implemented. Reported as a single latency, not a rate. */
-static void bench_wakeup(void) {
-    if (o0_smp_online_count() <= 1u) {
-        o0_serial_puts("OZERO: bench name=wakeup skipped=online1\n");
-        return;
-    }
+static volatile uint64_t bench_thread_start_tsc_end;
+
+static void bench_thread_start_target(void *arg) {
+    (void)arg;
+    __atomic_store_n(&bench_thread_start_tsc_end, bench_now(), __ATOMIC_RELEASE);
+}
+
+/* Measure thread-create call to first instruction in the new thread. The
+ * timestamp is captured before creation, so a fast child cannot race ahead of
+ * the start marker and produce a negative or artificially tiny sample. */
+static void bench_thread_start(void) {
+    __atomic_store_n(&bench_thread_start_tsc_end, 0u, __ATOMIC_RELEASE);
+    uint64_t start_tsc = bench_now();
     struct o0_thread_attr attr = {
-        .name = "bench-wake",
-        .entry = bench_wake_target,
+        .name = "bench-thread-start",
+        .entry = bench_thread_start_target,
         .arg = NULL,
         .stack_size = 0,
         .priority = 0,
         .flags = 0,
     };
-    __atomic_store_n(&bench_wake_tsc_end, 0u, __ATOMIC_RELEASE);
     o0_thread_t *thread = NULL;
     if (o0_thread_create(o0_process_current(), &attr, &thread) != O0_OK) {
-        o0_serial_puts("OZERO: bench name=wakeup skipped=no_thread\n");
+        o0_serial_puts("OZERO: bench name=thread_start skipped=no_thread\n");
         return;
     }
-    __atomic_store_n(&bench_wake_tsc_start, bench_now(), __ATOMIC_RELEASE);
     o0_thread_join(thread, NULL);
-    uint64_t end = __atomic_load_n(&bench_wake_tsc_end, __ATOMIC_ACQUIRE);
-    uint64_t start = __atomic_load_n(&bench_wake_tsc_start, __ATOMIC_ACQUIRE);
-    if (end == 0u || end < start) {
-        o0_serial_puts("OZERO: bench name=wakeup skipped=no_sample\n");
+    uint64_t end_tsc = __atomic_load_n(&bench_thread_start_tsc_end, __ATOMIC_ACQUIRE);
+    if (end_tsc == 0u || end_tsc < start_tsc) {
+        o0_serial_puts("OZERO: bench name=thread_start skipped=no_sample\n");
         return;
     }
-    uint64_t ns = bench_ns(end - start);
-    o0_serial_puts("OZERO: bench name=wakeup unit=ns ops=1 ns=");
+    uint64_t ns = bench_ns(end_tsc - start_tsc);
+    o0_serial_puts("OZERO: bench name=thread_start unit=ns ops=1 ns=");
     o0_serial_dec(ns);
     o0_serial_puts(" ops_per_sec=");
     o0_serial_dec(ns == 0u ? 0u : 1000000000ull / ns);
@@ -412,7 +401,7 @@ o0_status o0_cpu_bench_run(void) {
     ++workloads;
     bench_ipi();
     ++workloads;
-    bench_wakeup();
+    bench_thread_start();
     ++workloads;
 
     uint64_t verify = bench_verify();
