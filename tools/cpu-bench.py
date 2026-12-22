@@ -113,11 +113,13 @@ def parse_logs(args) -> int:
     skipped: set[str] = set()
     clock: dict = {}
     completed = 0
+    requested = 0
     for path in args.parse:
         with open(path, "r", errors="replace") as handle:
             text = handle.read()
-        # A host log may contain several concatenated runs. Only parse
-        # complete blocks; ignore any trailing partial run after the last marker.
+        # A host log may contain several concatenated runs. Count each start,
+        # but only parse complete blocks; ignore a trailing partial run.
+        requested += text.count("bench start")
         complete_blocks = text.split(COMPLETE)[:-1]
         completed += len(complete_blocks)
         for block in complete_blocks:
@@ -158,7 +160,7 @@ def parse_logs(args) -> int:
     payload = {
         "meta": {
             "target": args.target,
-            "runs_requested": len(args.parse),
+            "runs_requested": requested if requested else completed,
             "runs_completed": completed,
             "clock": clock,
             "skipped": sorted(skipped),
