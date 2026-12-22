@@ -138,14 +138,19 @@ def parse_logs(args) -> int:
                          "invariant": match.group("inv") == "yes"}
     workloads = {}
     for name, samples in sorted(collected.items()):
-        rates = [s["ops_per_sec"] for s in samples]
+        unit = samples[0]["unit"]
+        values = [s["ns"] if unit == "ns" else s["ops_per_sec"]
+                  for s in samples]
+        median = statistics.median(values)
         workloads[name] = {
-            "unit": samples[0]["unit"],
+            "unit": unit,
             "runs": len(samples),
-            "median": int(statistics.median(rates)),
-            "min": min(rates),
-            "max": max(rates),
-            "samples": rates,
+            "median": int(median),
+            "min": min(values),
+            "max": max(values),
+            "spread_pct": round((max(values) - min(values)) * 100 / median, 2)
+                          if median else None,
+            "samples": values,
         }
     payload = {
         "meta": {
@@ -210,14 +215,19 @@ def main() -> int:
 
     workloads = {}
     for name, samples in sorted(collected.items()):
-        rates = [s["ops_per_sec"] for s in samples]
+        unit = samples[0]["unit"]
+        values = [s["ns"] if unit == "ns" else s["ops_per_sec"]
+                  for s in samples]
+        median = statistics.median(values)
         workloads[name] = {
-            "unit": samples[0]["unit"],
+            "unit": unit,
             "runs": len(samples),
-            "median": int(statistics.median(rates)),
-            "min": min(rates),
-            "max": max(rates),
-            "samples": rates,
+            "median": int(median),
+            "min": min(values),
+            "max": max(values),
+            "spread_pct": round((max(values) - min(values)) * 100 / median, 2)
+                          if median else None,
+            "samples": values,
         }
 
     payload = {
