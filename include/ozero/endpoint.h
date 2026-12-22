@@ -9,6 +9,7 @@
 #include "ozero/budget.h"
 #include "ozero/object.h"
 #include "ozero/status.h"
+#include "ozero/sync.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +49,7 @@ struct o0_endpoint {
     bool peer_dead;
     bool reply_only;
     uint32_t reserved;
+    o0_spinlock_t lock;
 };
 
 O0_NODISCARD o0_status o0_endpoint_create(struct o0_budget *budget, bool reply_only,
