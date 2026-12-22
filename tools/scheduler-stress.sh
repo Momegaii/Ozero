@@ -17,11 +17,13 @@ QEMU="${QEMU:-qemu-system-x86_64}"
 ISO="${ISO:-build/ozero.iso}"
 FIRMWARE="${QEMU_FIRMWARE:-bios}"
 RUNS="${1:-6}"
-TIMEOUT="${STRESS_TIMEOUT:-90}"
+TIMEOUT="${STRESS_TIMEOUT:-45}"
 CPUS="${STRESS_CPUS:-qemu64 Haswell-v1}"
 SMPS="${STRESS_SMPS:-2 4}"
 OUT="${STRESS_OUT:-build/stress}"
 MARKER="OZERO: wave3 self-test complete"
+LOCK_ORDER="${QEMU_LOCK_ORDER:-0}"
+LOCK_MARKER="OZERO: lock order check=on"
 
 if ! command -v "$QEMU" >/dev/null 2>&1; then
     echo "error: $QEMU is not installed" >&2
@@ -55,24 +57,29 @@ REPORT="$OUT/report.txt"
 pass=0
 fault=0
 timeout_count=0
+missing_marker=0
 total=0
 
 run_cell() {
     local cpu="$1" smp="$2" index="$3"
     local tag="${FIRMWARE}-${cpu}-smp${smp}-run${index}"
     local log="$OUT/${tag}.log"
+    local debug="$OUT/${tag}.qemu.log"
     local pid status
     rm -f "$log"
     total=$((total + 1))
 
     "$QEMU" -machine q35 -cpu "$cpu" -smp "$smp" -m 512M "${firmware_args[@]}" \
         -cdrom "$ISO" -boot d -display none -serial "file:$log" -monitor none \
-        -no-reboot -no-shutdown >/dev/null 2>&1 &
+        -no-reboot -no-shutdown -d int,guest_errors,cpu_reset -D "$debug" \
+        >/dev/null 2>&1 &
     pid=$!
 
     local waited=0
     while kill -0 "$pid" 2>/dev/null; do
-        if grep -q "$MARKER" "$log" 2>/dev/null; then
+        if grep -q "$MARKER" "$log" 2>/dev/null &&
+           { [[ "$LOCK_ORDER" != "1" ]] ||
+             grep -q "$LOCK_MARKER" "$log" 2>/dev/null; }; then
             break
         fi
         if grep -qE "OZERO: (EXCEPTION|PANIC)" "$log" 2>/dev/null; then
@@ -94,12 +101,16 @@ run_cell() {
     if grep -qE "OZERO: (EXCEPTION|PANIC)" "$log" 2>/dev/null; then
         verdict="FAULT"
         fault=$((fault + 1))
-    elif grep -q "$MARKER" "$log" 2>/dev/null; then
-        verdict="PASS"
-        pass=$((pass + 1))
-    else
+    elif ! grep -q "$MARKER" "$log" 2>/dev/null; then
         verdict="TIMEOUT"
         timeout_count=$((timeout_count + 1))
+    elif [[ "$LOCK_ORDER" == "1" ]] &&
+         ! grep -q "$LOCK_MARKER" "$log" 2>/dev/null; then
+        verdict="MISSING-LOCK-MARKER"
+        missing_marker=$((missing_marker + 1))
+    else
+        verdict="PASS"
+        pass=$((pass + 1))
     fi
     printf '%-6s %s (log %s)\n' "$verdict" "$tag" "$log" | tee -a "$REPORT"
 }
@@ -114,13 +125,14 @@ done
 
 {
     echo
-    echo "campaign summary: firmware=$FIRMWARE runs=$total pass=$pass fault=$fault timeout=$timeout_count"
+    echo "campaign summary: firmware=$FIRMWARE lock_order=$LOCK_ORDER runs=$total pass=$pass fault=$fault timeout=$timeout_count missing_marker=$missing_marker"
     echo "cpu models: $CPUS"
     echo "smp counts: $SMPS"
+    echo "commit: $(git rev-parse HEAD)"
     echo "qemu: $("$QEMU" --version | head -1)"
 } | tee -a "$REPORT"
 
-if (( fault > 0 || timeout_count > 0 )); then
+if (( fault > 0 || timeout_count > 0 || missing_marker > 0 )); then
     exit 1
 fi
 exit 0
