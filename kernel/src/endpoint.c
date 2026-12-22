@@ -85,6 +85,7 @@ O0_NODISCARD o0_status o0_endpoint_create(struct o0_budget *budget, bool reply_o
     endpoint->peer_dead = false;
     endpoint->reply_only = reply_only;
     endpoint->reserved = 0;
+    o0_spin_init_ordered(&endpoint->lock, O0_LOCK_ORDER_DEFAULT);
     *out = endpoint;
     return O0_OK;
 }
