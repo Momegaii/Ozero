@@ -363,7 +363,11 @@ jobs:
           STRESS_TIMEOUT: "45"
           STRESS_OUT: build/stress-haswell-uefi
         run: bash tools/scheduler-stress.sh 10
-      - name: Upload repeated scheduler evidence
+      - name: Collect five repeated Ozero CPU benchmark runs
+        run: |
+          python3 tools/cpu-bench.py --runs 5 --smp 2 --cpu qemu64 \
+            --timeout 120 --out build/cpu-bench.json
+      - name: Upload repeated scheduler and CPU benchmark evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -371,5 +375,6 @@ jobs:
           path: |
             build/stress-lock-order/
             build/stress-haswell-uefi/
+            build/cpu-bench.json
           if-no-files-found: warn
           retention-days: 14
