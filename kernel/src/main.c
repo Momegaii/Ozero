@@ -1691,29 +1691,6 @@ static void desktop_main(void *arg) {
     }
 
     o0_serial_puts("OZERO: stage6 input router connected\n");
-    o0_serial_puts("OZERO: stage6 desktop active\n");
-
-    /* P0 baseline: boot-to-desktop latency from kmain entry to desktop active. */
-    {
-        const struct o0_boot_info *bi = o0_boot_info();
-        uint64_t elapsed_ticks = o0_rdtsc() - boot_tsc_start;
-        o0_serial_puts("OZERO: boot-to-desktop-ticks=");
-        o0_serial_dec(elapsed_ticks);
-        o0_serial_puts("\n");
-        if (bi != NULL && bi->tsc_frequency > 0) {
-            uint64_t elapsed_ms = (elapsed_ticks * 1000u) / bi->tsc_frequency;
-            o0_serial_puts("OZERO: boot-to-desktop-ms=");
-            o0_serial_dec(elapsed_ms);
-            o0_serial_puts("\n");
-        }
-    }
-
-    /* Free-page snapshot once the desktop is fully initialised. */
-    {
-        o0_serial_puts("OZERO: free memory after desktop init=");
-        o0_serial_dec(o0_pmm_free_bytes());
-        o0_serial_puts("\n");
-    }
     {
         uint32_t last_progress = __atomic_load_n(&wave3_progress, __ATOMIC_ACQUIRE);
         uint64_t last_change = o0_sched_ticks();
@@ -1740,6 +1717,7 @@ static void desktop_main(void *arg) {
         }
     }
 
+    bool desktop_announced = false;
     uint8_t previous_buttons = 0;
     for (;;) {
         (void)o0_shell_poll_input(&desktop_shell);
@@ -1780,6 +1758,34 @@ static void desktop_main(void *arg) {
                 memcpy(fb + (size_t)y * boot_display_mode.pitch,
                        (uint8_t *)bb + (size_t)y * pitch, pitch);
             }
+        }
+        /* Announce desktop readiness only after the first frame has been
+         * rendered and copied to the boot framebuffer. The earlier marker
+         * described initialisation, not visible presentation, and allowed
+         * framebuffer acceptance to sample the boot test pattern. */
+        if (!desktop_announced) {
+            o0_serial_puts("OZERO: stage6 desktop active\n");
+            /* P0 baseline: boot-to-desktop latency through first presentation. */
+            {
+                const struct o0_boot_info *bi = o0_boot_info();
+                uint64_t elapsed_ticks = o0_rdtsc() - boot_tsc_start;
+                o0_serial_puts("OZERO: boot-to-desktop-ticks=");
+                o0_serial_dec(elapsed_ticks);
+                o0_serial_puts("\n");
+                if (bi != NULL && bi->tsc_frequency > 0) {
+                    uint64_t elapsed_ms =
+                        (elapsed_ticks * 1000u) / bi->tsc_frequency;
+                    o0_serial_puts("OZERO: boot-to-desktop-ms=");
+                    o0_serial_dec(elapsed_ms);
+                    o0_serial_puts("\n");
+                }
+            }
+
+            /* Free-page snapshot after the first desktop frame is presented. */
+            o0_serial_puts("OZERO: free memory after desktop init=");
+            o0_serial_dec(o0_pmm_free_bytes());
+            o0_serial_puts("\n");
+            desktop_announced = true;
         }
         o0_thread_sleep_ns(16000000ull);
     }

@@ -16,7 +16,7 @@ LOCK_ORDER="${QEMU_LOCK_ORDER:-0}"
 ISO="${1:-build/ozero.iso}"
 LOG="${2:-build/qemu-serial.log}"
 DEBUG_LOG="${QEMU_DEBUG_LOG:-build/qemu-debug.log}"
-TIMEOUT_SECONDS="${QEMU_TIMEOUT_SECONDS:-15}"
+TIMEOUT_SECONDS="${QEMU_TIMEOUT_SECONDS:-45}"
 # QEMU_STORAGE selects the storage controller cell: virtio, ahci or nvme. It only
 # changes which markers are required; the device itself is attached through
 # QEMU_EXTRA_ARGS by the CI job.
@@ -71,6 +71,7 @@ rm -f "$LOG" "$DEBUG_LOG"
 # timeout on every cell makes the matrix slow and leaves stray QEMU processes
 # when the timeout only sends SIGTERM.
 FINAL_MARKER="OZERO: wave3 self-test complete"
+DESKTOP_MARKER="OZERO: stage6 desktop active"
 set +e
 "$QEMU" \
     -machine q35 -cpu "$CPU_MODEL" -smp "$SMP" -m 512M "${firmware_args[@]}" \
@@ -81,7 +82,11 @@ set +e
 qemu_pid=$!
 deadline=$((SECONDS + TIMEOUT_SECONDS))
 while kill -0 "$qemu_pid" 2>/dev/null; do
-    if grep -q "$FINAL_MARKER" "$LOG" 2>/dev/null; then
+    # Wave 3 releases the parked desktop thread. Wait for its first
+    # framebuffer presentation marker too; stopping on the wave3 marker alone
+    # can kill QEMU in the small window before the desktop renders its frame.
+    if grep -q "$FINAL_MARKER" "$LOG" 2>/dev/null &&
+       grep -q "$DESKTOP_MARKER" "$LOG" 2>/dev/null; then
         break
     fi
     if (( SECONDS >= deadline )); then
