@@ -116,27 +116,29 @@ def parse_logs(args) -> int:
     for path in args.parse:
         with open(path, "r", errors="replace") as handle:
             text = handle.read()
-        if COMPLETE not in text:
-            continue
-        completed += 1
-        for line in text.splitlines():
-            match = BENCH_RE.search(line)
-            if match:
-                collected.setdefault(match.group("name"), []).append({
-                    "unit": match.group("unit"),
-                    "ops": int(match.group("ops")),
-                    "ns": int(match.group("ns")),
-                    "ops_per_sec": int(match.group("rate")),
-                })
-                continue
-            match = SKIP_RE.search(line)
-            if match:
-                skipped.add(f"{match.group('name')}:{match.group('reason')}")
-                continue
-            match = CLOCK_RE.search(line)
-            if match:
-                clock = {"tsc_hz": int(match.group("hz")),
-                         "invariant": match.group("inv") == "yes"}
+        # A host log may contain several concatenated runs. Only parse
+        # complete blocks; ignore any trailing partial run after the last marker.
+        complete_blocks = text.split(COMPLETE)[:-1]
+        completed += len(complete_blocks)
+        for block in complete_blocks:
+            for line in block.splitlines():
+                match = BENCH_RE.search(line)
+                if match:
+                    collected.setdefault(match.group("name"), []).append({
+                        "unit": match.group("unit"),
+                        "ops": int(match.group("ops")),
+                        "ns": int(match.group("ns")),
+                        "ops_per_sec": int(match.group("rate")),
+                    })
+                    continue
+                match = SKIP_RE.search(line)
+                if match:
+                    skipped.add(f"{match.group('name')}:{match.group('reason')}")
+                    continue
+                match = CLOCK_RE.search(line)
+                if match:
+                    clock = {"tsc_hz": int(match.group("hz")),
+                             "invariant": match.group("inv") == "yes"}
     workloads = {}
     for name, samples in sorted(collected.items()):
         unit = samples[0]["unit"]
