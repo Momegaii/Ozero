@@ -49,7 +49,7 @@ def run_once(args) -> tuple[dict, list[str], bool]:
                                       delete=False)
     log.close()
     cmd = [
-        args.qemu, "-machine", "q35", "-cpu", args.cpu, "-smp", str(args.smp),
+        args.qemu, "-machine", "q35", "-accel", "tcg", "-cpu", args.cpu, "-smp", str(args.smp),
         "-m", args.memory, "-cdrom", args.iso, "-boot", "d", "-display", "none",
         "-serial", f"file:{log.name}", "-monitor", "none", "-no-reboot",
         "-no-shutdown",
@@ -172,7 +172,8 @@ def parse_logs(args) -> int:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
     print(f"wrote {args.out}")
-    return 0 if completed == len(args.parse) else 1
+    expected = requested if requested else completed
+    return 0 if completed == expected else 1
 
 
 def main() -> int:
